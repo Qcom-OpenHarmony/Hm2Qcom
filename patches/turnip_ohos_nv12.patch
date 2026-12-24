@@ -1,0 +1,369 @@
+diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
+index d735338..4c03695 100644
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -8,6 +8,7 @@
+  */
+ 
+ #include "tu_device.h"
++#include "tu_ohos.h"
+ 
+ #ifdef MAJOR_IN_MKDEV
+ #include <sys/mkdev.h>
+@@ -424,6 +425,10 @@ get_device_extensions(const struct tu_physical_device *device,
+       .AMD_buffer_marker = true,
+       .ANDROID_external_memory_android_hardware_buffer = has_gralloc,
+       .ANDROID_native_buffer = has_gralloc,
++#ifdef VK_USE_PLATFORM_OHOS
++      .OHOS_native_buffer = true,
++      .OHOS_external_memory = true,
++#endif
+       .ARM_rasterization_order_attachment_access = true,
+       .GOOGLE_decorate_string = true,
+ #ifdef TU_USE_WSI_PLATFORM
+@@ -3689,6 +3694,12 @@ _tu_destroy_memory(struct tu_device *device,
+                            mem->bo->size);
+       tu_bo_finish(device, mem->bo);
+    }
++#ifdef VK_USE_PLATFORM_OHOS
++   if (mem->ohos_buffer) {
++      tu_ohos_unref_buffer(mem->ohos_buffer);
++      mem->ohos_buffer = NULL;
++   }
++#endif
+ 
+    if (mem->lazy) {
+       tu_sparse_vma_finish(device, &mem->lazy_vma);
+@@ -3765,7 +3776,14 @@ tu_AllocateMemory(VkDevice _device,
+    if (mem == NULL)
+       return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
+ 
+-   if (pAllocateInfo->allocationSize == 0 && !mem->vk.ahardware_buffer) {
++#ifdef VK_USE_PLATFORM_OHOS
++   /* ohos_import_zero_ok */
++   const bool has_ohos_import =
++      vk_find_struct_const(pAllocateInfo->pNext, IMPORT_NATIVE_BUFFER_INFO_OHOS) != NULL;
++#else
++   const bool has_ohos_import = false;
++#endif
++   if (pAllocateInfo->allocationSize == 0 && !mem->vk.ahardware_buffer && !has_ohos_import) {
+       vk_device_memory_destroy(&device->vk, pAllocator, &mem->vk);
+       /* Apparently, this is allowed */
+       *pMem = VK_NULL_HANDLE;
+@@ -3787,9 +3805,37 @@ tu_AllocateMemory(VkDevice _device,
+ 
+    const VkImportMemoryFdInfoKHR *fd_info =
+       vk_find_struct_const(pAllocateInfo->pNext, IMPORT_MEMORY_FD_INFO_KHR);
++#ifdef VK_USE_PLATFORM_OHOS
++   const VkImportNativeBufferInfoOHOS *ohos_info =
++      vk_find_struct_const(pAllocateInfo->pNext, IMPORT_NATIVE_BUFFER_INFO_OHOS);
++#endif
+ 
+    const uint64_t alignment = mem->vk.alignment;
+ 
++#ifdef VK_USE_PLATFORM_OHOS
++   if (ohos_info && ohos_info->buffer) {
++      const OhosBufferHandle *bh = tu_ohos_get_buffer_handle(ohos_info->buffer);
++      if (!bh || bh->fd < 0) {
++         result = vk_error(device, VK_ERROR_INVALID_EXTERNAL_HANDLE);
++      } else {
++         off_t fd_size = lseek(bh->fd, 0, SEEK_END);
++         uint64_t import_size = (fd_size > 0) ? (uint64_t)fd_size : (uint64_t)bh->size;
++         if (import_size == 0)
++            import_size = pAllocateInfo->allocationSize;
++         result = tu_bo_init_dmabuf(device, &mem->bo, import_size,
++                                    alignment, alloc_flags, bh->fd);
++         if (result == VK_SUCCESS) {
++            mem->size = import_size;
++            mem->ohos_buffer = ohos_info->buffer;
++            mem->ohos_stride = (uint32_t)bh->stride;
++            mem->ohos_height = (uint32_t)bh->height;
++            mem->ohos_size = (bh->size > 0) ? (uint32_t)bh->size : (uint32_t)import_size;
++            mem->ohos_format = bh->format;
++            tu_ohos_ref_buffer(mem->ohos_buffer);
++         }
++      }
++   } else
++#endif
+    if (fd_info && fd_info->handleType) {
+       assert(fd_info->handleType ==
+                 VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT ||
+diff --git a/src/freedreno/vulkan/tu_device.h b/src/freedreno/vulkan/tu_device.h
+index 0ef3a06..b70a43b 100644
+--- a/src/freedreno/vulkan/tu_device.h
++++ b/src/freedreno/vulkan/tu_device.h
+@@ -543,6 +543,14 @@ struct tu_device_memory
+ 
+    /* for dedicated allocations */
+    struct tu_image *image;
++
++#ifdef VK_USE_PLATFORM_OHOS
++   struct OH_NativeBuffer *ohos_buffer;
++   uint32_t ohos_stride;
++   uint32_t ohos_height;
++   uint32_t ohos_size;
++   int32_t ohos_format;
++#endif
+ };
+ VK_DEFINE_NONDISP_HANDLE_CASTS(tu_device_memory, vk.base, VkDeviceMemory,
+                                VK_OBJECT_TYPE_DEVICE_MEMORY)
+diff --git a/src/freedreno/vulkan/tu_image.cc b/src/freedreno/vulkan/tu_image.cc
+index ac092eb..e4d2c3a 100644
+--- a/src/freedreno/vulkan/tu_image.cc
++++ b/src/freedreno/vulkan/tu_image.cc
+@@ -8,6 +8,7 @@
+  */
+ 
+ #include "tu_image.h"
++#include "tu_ohos.h"
+ 
+ #include "drm-uapi/drm_fourcc.h"
+ 
+@@ -1044,18 +1045,67 @@ tu_CreateImage(VkDevice _device,
+       modifier = eci.drmFormatModifier;
+    }
+ 
+-   result = TU_CALLX(device, tu_image_init)(device, image, pCreateInfo,
+-                                             modifier, plane_layouts,
+-                                             TU_IMAGE_ID_ASSIGN);
+-   if (result != VK_SUCCESS)
+-      goto fail;
++   {
++#ifdef VK_USE_PLATFORM_OHOS
++      const VkNativeBufferOHOS *ohos_nb =
++         vk_find_struct_const(pCreateInfo->pNext, NATIVE_BUFFER_OHOS);
++      const VkExternalMemoryImageCreateInfo *ohos_ext_mem =
++         vk_find_struct_const(pCreateInfo->pNext, EXTERNAL_MEMORY_IMAGE_CREATE_INFO);
++      VkImageCreateInfo ohos_local_ci = *pCreateInfo;
++      const VkImageCreateInfo *effective_ci = pCreateInfo;
++      if (ohos_nb && ohos_nb->handle) {
++         const OhosBufferHandle *bh =
++            reinterpret_cast<const OhosBufferHandle *>(ohos_nb->handle);
++         memset(a_plane_layouts, 0, sizeof(a_plane_layouts));
++         a_plane_layouts[0].offset = 0;
++         a_plane_layouts[0].size = bh->size;
++         a_plane_layouts[0].rowPitch = bh->stride;
++         modifier = DRM_FORMAT_MOD_LINEAR;
++         plane_layouts = a_plane_layouts;
++         ohos_local_ci.tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
++         effective_ci = &ohos_local_ci;
++      } else if (ohos_ext_mem && tu_ohos_is_external_handle_type(ohos_ext_mem->handleTypes)) {
++         modifier = DRM_FORMAT_MOD_LINEAR;
++         image->ohos_external = true;
++         image->ohos_saved_ci = *pCreateInfo;
++         image->ohos_saved_ci.pNext = NULL;
++         const VkExternalFormatOHOS *ext_fmt =
++            vk_find_struct_const(pCreateInfo->pNext, EXTERNAL_FORMAT_OHOS);
++         if (ohos_local_ci.format == VK_FORMAT_UNDEFINED && ext_fmt && ext_fmt->externalFormat) {
++            ohos_local_ci.format = tu_ohos_format_to_vk((int32_t)ext_fmt->externalFormat);
++            if (image->vk.format == VK_FORMAT_UNDEFINED)
++               vk_image_set_format(&image->vk, ohos_local_ci.format);
++            image->ohos_saved_ci.format = ohos_local_ci.format;
++            effective_ci = &ohos_local_ci;
++         }
++      }
++#else
++      const VkImageCreateInfo *effective_ci = pCreateInfo;
++#endif
+ 
+-   /* This section is removed by the optimizer for non-ANDROID builds */
+-   if (vk_image_is_android_native_buffer(&image->vk)) {
+-      result = vk_android_import_anb(&device->vk, pCreateInfo, alloc,
+-                                     &image->vk);
++      result = TU_CALLX(device, tu_image_init)(device, image, effective_ci,
++                                                modifier, plane_layouts,
++                                                TU_IMAGE_ID_ASSIGN);
+       if (result != VK_SUCCESS)
+          goto fail;
++
++      /* This section is removed by the optimizer for non-ANDROID builds */
++      if (vk_image_is_android_native_buffer(&image->vk)) {
++         result = vk_android_import_anb(&device->vk, pCreateInfo, alloc,
++                                        &image->vk);
++         if (result != VK_SUCCESS)
++            goto fail;
++      }
++
++#ifdef VK_USE_PLATFORM_OHOS
++      if (ohos_nb && ohos_nb->handle) {
++         const OhosBufferHandle *bh =
++            reinterpret_cast<const OhosBufferHandle *>(ohos_nb->handle);
++         result = tu_ohos_import_anb_memory(device, image, bh, alloc);
++         if (result != VK_SUCCESS)
++            goto fail;
++      }
++#endif
+    }
+ 
+    if (pCreateInfo->flags & VK_IMAGE_CREATE_SPARSE_BINDING_BIT) {
+@@ -1130,6 +1180,13 @@ tu_DestroyImage(VkDevice _device,
+                                 image->iova, image->total_size,
+                                 VK_DEVICE_ADDRESS_BINDING_TYPE_UNBIND_EXT);
+ 
++#ifdef VK_USE_PLATFORM_OHOS
++   if (image->ohos_anb_memory != VK_NULL_HANDLE) {
++      tu_FreeMemory(_device, image->ohos_anb_memory, pAllocator);
++      image->ohos_anb_memory = VK_NULL_HANDLE;
++   }
++#endif
++
+    vk_image_destroy(&device->vk, pAllocator, &image->vk);
+ }
+ 
+@@ -1165,6 +1222,58 @@ tu_image_bind(struct tu_device *device,
+    }
+ 
+    assert(mem);
++#ifdef VK_USE_PLATFORM_OHOS
++   uint32_t ohos_planes_cnt = vk_format_get_plane_count(image->vk.format);
++   if (image->ohos_external && mem->ohos_stride > 0 &&
++       (ohos_planes_cnt > 1 || image->layout[0].pitch0 != mem->ohos_stride)) {
++      VkSubresourceLayout ohos_planes[TU_MAX_PLANE_COUNT];
++      memset(ohos_planes, 0, sizeof(ohos_planes));
++      if (ohos_planes_cnt == 1) {
++         ohos_planes[0].offset = 0;
++         ohos_planes[0].size = mem->ohos_size;
++         ohos_planes[0].rowPitch = mem->ohos_stride;
++      } else {
++         uint32_t stride = mem->ohos_stride;
++         uint32_t y_h = mem->ohos_height ? mem->ohos_height : image->vk.extent.height;
++         if (mem->ohos_size > 0) {
++            uint32_t total_rows = mem->ohos_size / stride;
++            if (total_rows * stride == mem->ohos_size && (total_rows % 3) == 0) {
++               uint32_t cand_h = (total_rows * 2) / 3;
++               if (cand_h >= y_h)
++                  y_h = cand_h;
++            }
++         }
++         VkDeviceSize y_size = (VkDeviceSize)stride * y_h;
++         ohos_planes[0].offset = 0;
++         ohos_planes[0].rowPitch = stride;
++         ohos_planes[0].size = y_size;
++         if (ohos_planes_cnt == 2) {
++            ohos_planes[1].offset = y_size;
++            ohos_planes[1].rowPitch = stride;
++            ohos_planes[1].size = (VkDeviceSize)stride * ((y_h + 1) / 2);
++         } else if (ohos_planes_cnt == 3) {
++            uint32_t uv_stride = stride / 2;
++            VkDeviceSize uv_size = (VkDeviceSize)uv_stride * ((y_h + 1) / 2);
++            ohos_planes[1].offset = y_size;
++            ohos_planes[1].rowPitch = uv_stride;
++            ohos_planes[1].size = uv_size;
++            ohos_planes[2].offset = y_size + uv_size;
++            ohos_planes[2].rowPitch = uv_stride;
++            ohos_planes[2].size = uv_size;
++         }
++      }
++      VkImageCreateInfo reinit_ci = image->ohos_saved_ci;
++      reinit_ci.format = image->vk.format;
++      reinit_ci.tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
++      image->total_size = 0;
++      result = TU_CALLX(device, tu_image_init)(device, image, &reinit_ci,
++                                               DRM_FORMAT_MOD_LINEAR,
++                                               ohos_planes,
++                                               TU_IMAGE_ID_NONE);
++      if (result != VK_SUCCESS)
++         return result;
++   }
++#endif
+    image->mem = mem;
+    image->mem_offset = offset;
+    image->iova = mem->iova + offset;
+diff --git a/src/vulkan/runtime/vk_image.c b/src/vulkan/runtime/vk_image.c
+index 47f62f3..6fc917b 100644
+--- a/src/vulkan/runtime/vk_image.c
++++ b/src/vulkan/runtime/vk_image.c
+@@ -147,6 +147,34 @@ vk_image_init(struct vk_device *device,
+    image->ahb_format = vk_image_format_to_ahb_format(image->format);
+ #endif
+ 
++#ifdef VK_USE_PLATFORM_OHOS
++   const VkExternalFormatOHOS *ohos_ext_fmt =
++      vk_find_struct_const(pCreateInfo->pNext, EXTERNAL_FORMAT_OHOS);
++   if (ohos_ext_fmt && ohos_ext_fmt->externalFormat) {
++      VkFormat ohos_vk_fmt = VK_FORMAT_UNDEFINED;
++      switch ((int32_t)ohos_ext_fmt->externalFormat) {
++      case 24: /* PIXEL_FMT_YCBCR_420_SP (NV12) */
++      case 25: /* PIXEL_FMT_YCRCB_420_SP (NV21) */
++         ohos_vk_fmt = VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
++         break;
++      case 28: /* PIXEL_FMT_YCBCR_420_P (I420) */
++      case 29: /* PIXEL_FMT_YCRCB_420_P (YV12) */
++         ohos_vk_fmt = VK_FORMAT_G8_B8_R8_3PLANE_420_UNORM;
++         break;
++      case 35: /* PIXEL_FMT_YCBCR_P010 */
++      case 36: /* PIXEL_FMT_YCRCB_P010 */
++         ohos_vk_fmt = VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16;
++         break;
++      default:
++         break;
++      }
++      if (ohos_vk_fmt != VK_FORMAT_UNDEFINED) {
++         assert(image->format == VK_FORMAT_UNDEFINED);
++         vk_image_set_format(image, ohos_vk_fmt);
++      }
++   }
++#endif
++
+    const VkImageCompressionControlEXT *compr_info =
+       vk_find_struct_const(pCreateInfo->pNext, IMAGE_COMPRESSION_CONTROL_EXT);
+    if (compr_info)
+diff --git a/src/vulkan/runtime/vk_ycbcr_conversion.c b/src/vulkan/runtime/vk_ycbcr_conversion.c
+index f754a4d..1f26da7 100644
+--- a/src/vulkan/runtime/vk_ycbcr_conversion.c
++++ b/src/vulkan/runtime/vk_ycbcr_conversion.c
+@@ -53,11 +53,53 @@ vk_common_CreateSamplerYcbcrConversion(VkDevice _device,
+    state->ycbcr_model = pCreateInfo->ycbcrModel;
+    state->ycbcr_range = pCreateInfo->ycbcrRange;
+ 
+-   const VkFormat external_format =
++   VkFormat external_format =
+       vk_android_get_external_format(pCreateInfo->pNext);
++#ifdef VK_USE_PLATFORM_OHOS
++   bool ohos_swap_rb = false;
++   if (external_format == VK_FORMAT_UNDEFINED) {
++      const VkExternalFormatOHOS *ohos_ext_fmt =
++         vk_find_struct_const(pCreateInfo->pNext, EXTERNAL_FORMAT_OHOS);
++      if (ohos_ext_fmt && ohos_ext_fmt->externalFormat) {
++         switch ((int32_t)ohos_ext_fmt->externalFormat) {
++         case 24: /* PIXEL_FMT_YCBCR_420_SP (NV12) */
++            external_format = VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
++            break;
++         case 25: /* PIXEL_FMT_YCRCB_420_SP (NV21) */
++            external_format = VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
++            ohos_swap_rb = true;
++            break;
++         case 28: /* PIXEL_FMT_YCBCR_420_P (I420) */
++            external_format = VK_FORMAT_G8_B8_R8_3PLANE_420_UNORM;
++            break;
++         case 29: /* PIXEL_FMT_YCRCB_420_P (YV12) */
++            external_format = VK_FORMAT_G8_B8_R8_3PLANE_420_UNORM;
++            ohos_swap_rb = true;
++            break;
++         case 35: /* PIXEL_FMT_YCBCR_P010 */
++            external_format = VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16;
++            break;
++         case 36: /* PIXEL_FMT_YCRCB_P010 */
++            external_format = VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16;
++            ohos_swap_rb = true;
++            break;
++         default:
++            break;
++         }
++      }
++   }
++#endif
+    if (external_format != VK_FORMAT_UNDEFINED) {
+       assert(pCreateInfo->format == VK_FORMAT_UNDEFINED);
+       state->format = external_format;
++#ifdef VK_USE_PLATFORM_OHOS
++      if (ohos_swap_rb) {
++         state->mapping[0] = VK_COMPONENT_SWIZZLE_B;
++         state->mapping[1] = VK_COMPONENT_SWIZZLE_G;
++         state->mapping[2] = VK_COMPONENT_SWIZZLE_R;
++         state->mapping[3] = VK_COMPONENT_SWIZZLE_A;
++      }
++#endif
+    } else {
+       /* The Vulkan 1.1.95 spec says:
+        *

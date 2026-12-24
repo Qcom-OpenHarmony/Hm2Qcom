@@ -1,0 +1,16 @@
+<?xml version='1.0' encoding="utf-8"?>
+<Configs>
+  <!-- OnePlus Pad 3 Pro (13.2" 3392x2400 IPS LCD, 144Hz) -->
+  <dpi>320</dpi>
+  <pcModeDpi>280</pcModeDpi>
+  <defaultDeviceRotationOffset>0</defaultDeviceRotationOffset>
+  <rotationPolicy>15</rotationPolicy>
+  <defaultRotationPolicy>15</defaultRotationPolicy>
+  <isSupportCapture enable="true"/>
+  <isSupportOffScreenRendering enable="true"/>
+  <offScreenPPIThreshold>190</offScreenPPIThreshold>
+  <supportRotateWithSensor enable="true"/>
+  <externalScreenDefaultMode>mirror</externalScreenDefaultMode>
+  <castBundleName>com.huawei.hmos.huaweicast</castBundleName>
+  <castAbilityName>CastSourceServiceAbility</castAbilityName>
+</Configs>

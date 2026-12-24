@@ -1,0 +1,711 @@
+#!/usr/bin/env python3
+"""
+03_patch_partitions.py - Idempotently stage and patch QXS-W20 HMOS 7.0.0.130 + Pad 3 Pro SM8850 partitions.
+
+Uses hardlink staging (cp -al) for large trees (system, sys_prod, preload) and always unlinks
+before writing modified files so work/qxs_fs/ remains pristine.
+"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+# Verified binary patches for QXS-W20 207.0.0.130(SP12) system libraries.
+SYSTEM_BINARY_PATCHES = (
+    (
+        "lib64/libbms.z.so",
+        "925176f764cf32ca09f67c6cca2cbde0006c5b5da225ca131eedec8bc700898c",
+        # VA 0x4040b8 (FOFF 0x4030b8) in BaseBundleInstaller::CheckShellInstall:
+        # NOP `TBZ W0, #0, loc_404104` after IsRdDevice() to allow bm/shell install.
+        ((0x4030B8, "60020036", "1f2003d5"),),
+    ),
+    (
+        "lib64/libcode_sign_utils.z.so",
+        "122de03cb505c81e225fe5b435b0f44d93a5f2c806c68a54bffcd50b4b2cfade",
+        # Bypass kernel fs/code_sign ioctls (0x40806685/0x408066C8) and /dev/code_sign
+        # which are absent in SM8850 GKI 6.12 kernel -> return CS_SUCCESS (0).
+        (
+            (0x1BE94, "8f0000f0efad45f9", "00008052c0035fd6"),  # ProcessCodeSignBlock
+            (0x1B408, "8f0000f0efad45f9", "00008052c0035fd6"),  # EnableCodeSignForFile.cfi
+            (0x1C6B0, "8f0000d0efad45f9", "00008052c0035fd6"),  # EnforceCodeSignForFile(path).cfi
+            (0x1B264, "8f0000f0efad45f9", "00008052c0035fd6"),  # EnforceCodeSignForFile(path,sig,len).cfi
+            (0x1C338, "8f0000d0efad45f9", "00008052c0035fd6"),  # EnableKeyInProfile.cfi
+            (0x1C468, "7f2303d5ff8300d1", "00008052c0035fd6"),  # RemoveKeyInProfile.cfi
+            (0x1C4F4, "7f2303d5ffc300d1", "00008052c0035fd6"),  # EnableKeyForEnterpriseResign.cfi
+            (0x1C584, "7f2303d5ffc300d1", "00008052c0035fd6"),  # RemoveKeyForEnterpriseResign.cfi
+            (0x1C61C, "7f2303d5ffc300d1", "00008052c0035fd6"),  # RemoveKeyInProfileCertSn.cfi
+        ),
+    ),
+    (
+        "lib64/librender_service_base.z.so",
+        "993e96cb59ba717f44fcf02df801ef5ca63b7f0ea031d846abcf4357914e3408",
+        # VA 0x44419c (FOFF 0x44319c) in RSClientToRenderConnectionProxy::CommitTransaction:
+        # MOV W1, #1 (TF_ASYNC) -> MOV W1, #0 (TF_SYNC) so Linux binder supplies sender PID.
+        ((0x44319C, "21008052", "01008052"),),
+    ),
+    (
+        "lib64/librender_service.z.so",
+        "3de4393920c28f72949f0501f4d869c86385142c853202ad42bf1418834ece7a",
+        # VA 0x63c3e8 (FOFF 0x63b3e8) in RSScreen::PhysicalScreenInit:
+        # CMP W8, #10 (DISP_INTF_PANEL) -> CMP W8, #9 (DISP_INTF_MIPI) so Pad 3 Pro's
+        # internal DSI panel is classified as BUILT_IN_TYPE instead of EXTERNAL_TYPE.
+        ((0x63B3E8, "1f290071", "1f250071"),),
+    ),
+    (
+        "lib64/libuserauthservice.z.so",
+        "88b635d44ca3de2e02779c6c6e9b310616b001576d75be3c9a819a7ec57a437e",
+        # Bypass Kirin TEE dependency in UserAuthEngineImpl so useriam initializes cleanly
+        # (bootevent.useriam.fwkready=true), reports 0 enrolled credentials instead of
+        # GENERAL_ERROR (which caused lockscreen "reboot requires password"), and never aborts.
+        (
+            (0x728B4, "6f0a00b0effd45f9", "00008052c0035fd6"),  # UserAuthEngineImpl::Init -> 0
+            (0x74F08, "4f0a00f0effd45f9", "00008052c0035fd6"),  # UserAuthEngineImpl::GetCredential -> 0 (empty)
+            (0x75B9C, "4f0a00d0effd45f9", "00008052c0035fd6"),  # UserAuthEngineImpl::GetUserInfo -> 0 (empty)
+            (0x784A0, "2f0a00f0effd45f9", "40018052c0035fd6"),  # UserAuthEngineImpl::GetEnrolledState -> 10 (NOT_ENROLLED)
+            (0x97534, "f3060037", "1f2003d5"),                  # ReportFault: NOP tbnz w19, #0, abort_path
+            (0x9760C, "73f90736", "cbffff17"),                  # ReportFault: b epilogue instead of tbz
+        ),
+    ),
+)
+
+
+def unlink_and_write(path: Path, content: str, mode: int = 0o644) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists() or path.is_symlink():
+        path.unlink()
+    path.write_text(content, encoding="utf-8")
+    os.chmod(path, mode)
+
+
+def unlink_and_copy(src: Path, dst: Path, mode: int | None = None) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.exists() or dst.is_symlink():
+        dst.unlink()
+    shutil.copy2(src, dst)
+    if mode is not None:
+        os.chmod(dst, mode)
+
+
+def patch_para_file(path: Path, updates: dict[str, str]) -> None:
+    if not path.is_file():
+        return
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    seen = set()
+    out = []
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            out.append(line)
+            continue
+        key = stripped.split("=", 1)[0].strip()
+        if key in updates:
+            out.append(f"{key}={updates[key]}")
+            seen.add(key)
+        else:
+            out.append(line)
+    for k, v in updates.items():
+        if k not in seen:
+            out.append(f"{k}={v}")
+    unlink_and_write(path, "\n".join(out) + "\n")
+
+
+def patch_musl_namespace(path: Path, extra_libs: list[str]) -> None:
+    if not path.is_file():
+        return
+    text = path.read_text(encoding="utf-8", errors="replace")
+    targets = (
+        "namespace.passthrough.inherit.default.shared.libs",
+        "namespace.vendor.inherit.default.shared.libs",
+    )
+    out = []
+    for line in text.splitlines():
+        replaced = False
+        for t in targets:
+            if line.strip().startswith(t + " =") or line.strip().startswith(t + "="):
+                prefix, val = line.split("=", 1)
+                libs = [x.strip() for x in val.strip().split(":") if x.strip()]
+                for lib in extra_libs:
+                    if lib not in libs:
+                        libs.append(lib)
+                out.append(f"{prefix}= {':'.join(libs)}")
+                replaced = True
+                break
+        if not replaced:
+            out.append(line)
+    unlink_and_write(path, "\n".join(out) + "\n")
+
+
+def hardlink_stage(src: Path, dst: Path) -> None:
+    if dst.exists():
+        shutil.rmtree(dst)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.check_call(["cp", "-al", str(src), str(dst)])
+
+
+def stage_system(root: Path, cfg: dict, brand_mode: str) -> None:
+    print("=== [1/5] Staging & patching system (EROFS workspace) ===")
+    src_ws = root / "work/qxs_fs/system"
+    dst_ws = root / "staging/system"
+    hardlink_stage(src_ws, dst_ws)
+
+    sys_root = dst_ws / "system"
+    sys_dir = sys_root / "system"
+
+    # 1. SELinux permissive
+    selinux_cfg = sys_dir / "etc/selinux/config"
+    if selinux_cfg.is_file():
+        txt = re.sub(r"(?m)^SELINUX=.*$", "SELINUX=permissive", selinux_cfg.read_text(encoding="utf-8"))
+        unlink_and_write(selinux_cfg, txt)
+
+    # 2. Disable HMDFS so Linux 6.12 GKI uses LocalMount
+    patch_para_file(sys_dir / "etc/param/distributed_file.para", {
+        "const.distributed_file_property.enabled": "false",
+    })
+
+    # 3. ohos.para (tablet + debuggable + device identity)
+    tgt = cfg["target"]
+    ohos_updates = {
+        "const.secure": "0",
+        "const.debuggable": "1",
+        "const.build.characteristics": "tablet",
+        "const.product.devicetype": "tablet",
+        "const.hdc.secure": "0",
+        "const.security.developermode.state": "true",
+    }
+    if brand_mode == "oneplus":
+        ohos_updates.update({
+            "const.product.brand": tgt["brand"],
+            "const.product.manufacturer": tgt["manufacturer"],
+            "const.product.name": f"\"{tgt['name']}\"",
+            "const.product.model": tgt["model"],
+            "const.software.model": tgt["model"],
+            "const.build.product": tgt["hardware"],
+            "const.product.hardwareversion": tgt["model"],
+        })
+    patch_para_file(sys_dir / "etc/param/ohos.para", ohos_updates)
+
+    # 4. Enable USB/TCP HDC unconditionally in hdc.para & hdcd.cfg
+    patch_para_file(sys_dir / "etc/param/hdc.para", {
+        "persist.hdc.mode.usb": "\"enable\"",
+        "persist.hdc.mode.tcp": "\"enable\"",
+        "const.hdc.secure": "0",
+        "persist.hdc.auth_bypass": "1",
+    })
+    hdcd_cfg_p = sys_dir / "etc/init/hdcd.cfg"
+    if hdcd_cfg_p.is_file():
+        txt = hdcd_cfg_p.read_text(encoding="utf-8")
+        txt = txt.replace("\"setparam const.hdc.secure 1\"", "\"setparam const.hdc.secure 0\"")
+        txt = txt.replace("\"uid\" : \"shell\",", "\"uid\" : \"root\",")
+        txt = txt.replace(
+            "\"gid\" : [ \"shell\", \"log\", \"readproc\", \"file_manager\", \"netsys_socket\" ]",
+            "\"gid\" : [ \"root\", \"shell\", \"log\", \"readproc\", \"file_manager\", \"netsys_socket\" ]",
+        )
+        unlink_and_write(hdcd_cfg_p, txt)
+
+    # 5. Disable Kirin TEE (teecd/tlogcat) & missing kernel xpm/verity sysctls in key_enable.cfg
+    for disable_cfg in ("teecd.cfg", "tlogcat.cfg", "key_enable.cfg"):
+        p = sys_dir / "etc/init" / disable_cfg
+        if p.is_file():
+            unlink_and_write(p, "{\n    \"jobs\" : [],\n    \"services\" : []\n}\n")
+
+    # 6. Clean up huks_service.cfg (remove missing hks_compatibility_bin exec)
+    huks_cfg_p = sys_dir / "etc/init/huks_service.cfg"
+    if huks_cfg_p.is_file():
+        txt = huks_cfg_p.read_text(encoding="utf-8")
+        txt = txt.replace("\"exec /system/bin/hks_compatibility_bin\",\r\n", "")
+        txt = txt.replace("\"exec /system/bin/hks_compatibility_bin\",\n", "")
+        unlink_and_write(huks_cfg_p, txt)
+
+    # 7. Graphics: disable DDGR, force Skia Vulkan (Turnip) & disable Kirin iGraphics implicit Vulkan layer
+    patch_para_file(sys_dir / "etc/param/graphic.para", {
+        "persist.rosen.disableddgr.enabled": "1",
+        "persist.sys.graphic.GpuApitype": "1",
+        "const.graphic.gl_to_vk_support": "true",
+    })
+    igraphics_layer = sys_dir / "etc/vulkan/igraphics/vulkan/implicit_layer.d/VkLayer_iGraphics.json"
+    if igraphics_layer.is_file():
+        igraphics_layer.unlink()
+
+    # 8. Inject Pad 3 Pro pure-SW RKC HUKS engine into chipset-sdk-sp + /system/lib64 symlink
+    huks_src = root / "work/pad3pro_baseline/libhuks_engine_core_standard.z.so"
+    huks_dst = sys_dir / "lib64/chipset-sdk-sp/libhuks_engine_core_standard.z.so"
+    unlink_and_copy(huks_src, huks_dst, mode=0o644)
+    huks_link = sys_dir / "lib64/libhuks_engine_core_standard.z.so"
+    if huks_link.exists() or huks_link.is_symlink():
+        huks_link.unlink()
+    os.symlink("chipset-sdk-sp/libhuks_engine_core_standard.z.so", huks_link)
+
+    # Update fs_config & file_contexts for newly added HUKS engine library
+    fs_cfg = dst_ws / "config/system_fs_config"
+    fc_cfg = dst_ws / "config/system_file_contexts"
+    fs_txt = fs_cfg.read_text(encoding="utf-8")
+    if "/system/lib64/chipset-sdk-sp/libhuks_engine_core_standard.z.so" not in fs_txt:
+        fs_txt += (
+            "/system/lib64/chipset-sdk-sp/libhuks_engine_core_standard.z.so 0 0 0644\n"
+            "/system/lib64/libhuks_engine_core_standard.z.so 0 0 0644\n"
+        )
+        unlink_and_write(fs_cfg, fs_txt)
+    fc_txt = fc_cfg.read_text(encoding="utf-8")
+    if "libhuks_engine_core_standard" not in fc_txt:
+        fc_txt += (
+            "/system/lib64/chipset-sdk-sp/libhuks_engine_core_standard\\.z\\.so u:object_r:system_lib_file:s0\n"
+            "/system/lib64/libhuks_engine_core_standard\\.z\\.so u:object_r:system_lib_file:s0\n"
+        )
+        unlink_and_write(fc_cfg, fc_txt)
+
+    # 9. Patch musl linker namespaces so passthrough/vendor can load Mesa Zink & HUKS engine
+    extra_ns_libs = [
+        "libgallium-25.0.1.so",
+        "libEGL_mesa.so",
+        "libhuks_engine_core_standard.z.so",
+    ]
+    for ini in (sys_dir / "etc").glob("ld-musl-namespace-aarch64*.ini"):
+        patch_musl_namespace(ini, extra_ns_libs)
+
+    # 10. Reachable DNS
+    unlink_and_write(
+        sys_dir / "etc/resolv.conf",
+        "nameserver 223.5.5.5\nnameserver 223.6.6.6\nnameserver 119.29.29.29\n",
+    )
+
+    # 10b. Verified binary patches (e.g., libbms.z.so CheckShellInstall for `bm install`)
+    for rel_path, expected_sha, patches in SYSTEM_BINARY_PATCHES:
+        target = sys_dir / rel_path
+        if not target.is_file():
+            raise FileNotFoundError(f"Missing binary patch target: {target}")
+        raw = bytearray(target.read_bytes())
+        actual_sha = hashlib.sha256(raw).hexdigest()
+        if actual_sha != expected_sha:
+            raise RuntimeError(
+                f"SHA-256 mismatch for {rel_path}: expected {expected_sha}, got {actual_sha}"
+            )
+        for off, old_hex, new_hex in patches:
+            old_b = bytes.fromhex(old_hex)
+            new_b = bytes.fromhex(new_hex)
+            if bytes(raw[off:off + len(old_b)]) != old_b:
+                raise RuntimeError(
+                    f"Unexpected bytes in {rel_path} at {off:#x}: "
+                    f"want {old_hex}, got {bytes(raw[off:off + len(old_b)]).hex()}"
+                )
+            raw[off:off + len(new_b)] = new_b
+        # Break hardlink before writing patched ELF
+        target.unlink()
+        target.write_bytes(raw)
+        os.chmod(target, 0o644)
+        print(f"  [patch-elf] {rel_path} patched ({len(patches)} site(s))")
+
+    # 10c. Ensure execute-only files (e.g. /system/bin/vm_quit 0001) are readable for EROFS repacking
+    # Break hardlinks before chmod so work/qxs_fs/ remains untouched; system_fs_config preserves real mode.
+    for dirpath, _, filenames in os.walk(sys_root):
+        for fn in filenames:
+            p = Path(dirpath) / fn
+            if p.is_symlink():
+                continue
+            st = p.lstat()
+            if (st.st_mode & 0o400) == 0:
+                # Copy via temp file after temporarily adding u+r, or read via python if owned by us
+                os.chmod(p, st.st_mode | 0o400)
+                data = p.read_bytes()
+                os.chmod(p, st.st_mode)  # restore original hardlinked inode mode
+                p.unlink()
+                p.write_bytes(data)
+                os.chmod(p, st.st_mode | 0o400)
+                print(f"  [fix-mode] Made staged copy readable: {p.relative_to(sys_root)}")
+
+    # 11. Rewrite system_fs_options paths to absolute staging paths for haucet erofs repack
+    opts_p = dst_ws / "config/system_fs_options"
+    if opts_p.is_file():
+        txt = opts_p.read_text(encoding="utf-8")
+        txt = re.sub(r"(--fs-config-file=)\S+", rf"\g<1>{dst_ws / 'config/system_fs_config'}", txt)
+        txt = re.sub(r"(--file-contexts=)\S+", rf"\g<1>{dst_ws / 'config/system_file_contexts'}", txt)
+        txt = re.sub(r"(\S+_repack\.img\s+)\S+", rf"\g<1>{dst_ws / 'system'}", txt)
+        unlink_and_write(opts_p, txt)
+
+    print("  [OK] system staged & patched")
+
+
+def stage_sys_prod(root: Path, cfg: dict, brand_mode: str, strip_ai_model: bool) -> None:
+    print("=== [2/5] Staging & patching sys_prod (preserving all content by default) ===")
+    src_ws = root / "work/qxs_fs/sys_prod"
+    dst_ws = root / "staging/sys_prod"
+    hardlink_stage(src_ws, dst_ws)
+
+    sp_dir = dst_ws / "sys_prod"
+    lost = sp_dir / "lost+found"
+    if lost.is_dir():
+        shutil.rmtree(lost)
+
+    if strip_ai_model:
+        ai_dir = sp_dir / "variant/region_comm/china/ai_model"
+        if ai_dir.is_dir():
+            print("  [--strip-ai-model] Removing Kirin NPU ai_model (4.6 GiB)")
+            shutil.rmtree(ai_dir)
+
+    tgt = cfg["target"]
+    base_updates = {
+        "const.usb.port.user_hdc.disable": "false",
+        "persist.sys.graphic.GpuApitype": "1",
+        "const.graphic.gl_to_vk_support": "true",
+        "persist.rosen.disableddgr.enabled": "1",
+        "const.hiwrite.enable_stylus_settings": "false",
+        "const.desktop.is_support_scale_with_dpi": "true",
+        "const.product.devicetype": "tablet",
+        "const.bms.supportAppTypes": "default,tablet,phone,2in1",
+    }
+    if brand_mode == "oneplus":
+        base_updates.update({
+            "const.product.brand": tgt["brand"],
+            "const.product.manufacturer": tgt["manufacturer"],
+            "const.product.name": tgt["name"],
+            "const.product.model": tgt["model"],
+            "const.software.model": tgt["model"],
+            "const.build.product": tgt["hardware"],
+            "const.product.hardwareversion": tgt["model"],
+            "const.settings.processor_info_display": tgt["processor"],
+        })
+
+    # Clone hw_oem/QXS-W20 -> hw_oem/<model> (e.g. OPD2513) so HarmonyOS cust layer
+    # resolves /sys_prod/variant/hw_oem/OPD2513 -> /sys_prod/variant/region_comm/china
+    # and /system/variant/tablet/{base,china} (6x10 tablet desktop grid & default workspace).
+    oem_model = tgt["model"] if brand_mode == "oneplus" else "QXS-W20"
+    if oem_model != "QXS-W20":
+        for oem_base in ("variant/hw_oem", "anco_spec/hw_product/hw_oem"):
+            src_oem = sp_dir / oem_base / "QXS-W20"
+            dst_oem = sp_dir / oem_base / oem_model
+            if src_oem.is_dir():
+                hardlink_stage(src_oem, dst_oem)
+                print(f"  [hw_oem] Cloned {oem_base}/QXS-W20 -> {oem_base}/{oem_model}")
+
+    para_targets = [
+        "etc/param/hw_defaults.para",
+        "variant/hw_oem/QXS-W20/etc/param/hw_defaults.para",
+        "variant/region_comm/china/etc/param/hw_defaults.para",
+    ]
+    if oem_model != "QXS-W20":
+        para_targets.append(f"variant/hw_oem/{oem_model}/etc/param/hw_defaults.para")
+    for para_rel in para_targets:
+        patch_para_file(sp_dir / para_rel, base_updates)
+
+    # Replace HGM (144Hz IPS LCD non-LTPO) & display_manager_config (3392x2400 dpi=320)
+    unlink_and_copy(
+        root / "overlays/sys_prod/hgm_policy_config.xml",
+        sp_dir / "etc/graphic/hgm_policy_config.xml",
+        mode=0o644,
+    )
+    unlink_and_copy(
+        root / "overlays/sys_prod/display_manager_config.xml",
+        sp_dir / "etc/window/resources/display_manager_config.xml",
+        mode=0o644,
+    )
+
+    # Prepare file_contexts with /sys_prod prefix for mkfs.erofs --mount-point=/sys_prod
+    raw_fc = dst_ws / "config/sys_prod_file_contexts"
+    prefixed_fc = dst_ws / "config/sys_prod_erofs_file_contexts"
+    fc_lines = []
+    oem_extra_fc = []
+    for line in raw_fc.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split(None, 1)
+        if len(parts) != 2:
+            continue
+        p, ctx = parts
+        if p == "/":
+            full_p = "/sys_prod"
+        elif p.startswith("/"):
+            full_p = f"/sys_prod{p}"
+        else:
+            full_p = f"/sys_prod/{p}"
+        fc_lines.append(f"{full_p} {ctx}")
+        if oem_model != "QXS-W20" and "/hw_oem/QXS-W20" in full_p:
+            oem_extra_fc.append(f"{full_p.replace('/hw_oem/QXS-W20', f'/hw_oem/{re.escape(oem_model)}')} {ctx}")
+    fc_lines.extend(oem_extra_fc)
+    unlink_and_write(prefixed_fc, "\n".join(fc_lines) + "\n")
+    print("  [OK] sys_prod staged & patched")
+
+
+def stage_preload(root: Path, keep_preload: bool) -> None:
+    print("=== [3/5] Staging preload ===")
+    src_ws = root / "work/qxs_preload/partitions/preload"
+    dst_ws = root / "staging/preload"
+    hardlink_stage(src_ws, dst_ws)
+
+    if not keep_preload:
+        app_dir = dst_ws / "preload/app"
+        if app_dir.is_dir():
+            for child in list(app_dir.iterdir()):
+                if child.is_dir():
+                    shutil.rmtree(child)
+                else:
+                    child.unlink()
+        inst_list = dst_ws / "preload/QXS-W20/all/cn/etc/app/install_list.json"
+        if inst_list.is_file():
+            unlink_and_write(inst_list, "{\n  \"install_list\": []\n}\n")
+        print("  [OK] preload trimmed to lightweight stub (bloatware APPs removed)")
+    else:
+        print("  [OK] preload kept intact (--keep-preload)")
+
+    opts_p = dst_ws / "config/preload_fs_options"
+    if opts_p.is_file():
+        txt = opts_p.read_text(encoding="utf-8")
+        txt = re.sub(r"(--fs-config-file=)\S+", rf"\g<1>{dst_ws / 'config/preload_fs_config'}", txt)
+        txt = re.sub(r"(--file-contexts=)\S+", rf"\g<1>{dst_ws / 'config/preload_file_contexts'}", txt)
+        txt = re.sub(r"(\S+_repack\.img\s+)\S+", rf"\g<1>{dst_ws / 'preload'}", txt)
+        unlink_and_write(opts_p, txt)
+
+
+def stage_vendor(root: Path, cfg: dict, brand_mode: str) -> None:
+    print("=== [4/5] Staging & patching Pad 3 Pro SM8850 vendor.img ===")
+    p3p_vendor = root / "work/pad3pro_baseline/vendor.img"
+    qxs_selinux = root / "work/qxs_fs/vendor/vendor/etc/selinux"
+    dst_dir = root / "staging/vendor"
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    dst_img = dst_dir / "vendor_hm.img"
+    shutil.copy2(p3p_vendor, dst_img)
+
+    # Expand +32 MiB for QXS SELinux CIL policies + passthrough GPU copies
+    cur = dst_img.stat().st_size
+    new_sz = ((cur + 32 * 1024 * 1024 + 4095) // 4096) * 4096
+    os.truncate(dst_img, new_sz)
+    subprocess.run(["e2fsck", "-fy", str(dst_img)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.check_call(["resize2fs", str(dst_img)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    # Extract Pad 3 Pro GPU binaries from vendor.img so we can also place them in /vendor/lib64/passthrough/
+    tmp_gpu = dst_dir / "tmp_gpu"
+    tmp_gpu.mkdir(exist_ok=True)
+    for fn in ("libvulkan_freedreno.so", "libGLESv1_impl.so", "libGLESv2_impl.so"):
+        subprocess.run(
+            ["debugfs", "-R", f"dump lib64/{fn} {tmp_gpu / fn}", str(dst_img)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+
+    # Prefer rebuilt NV12/YUV-capable Turnip ICD if present in work/pad3pro_baseline/
+    custom_turnip = root / "work/pad3pro_baseline/libvulkan_freedreno.so"
+    if custom_turnip.is_file():
+        shutil.copy2(custom_turnip, tmp_gpu / "libvulkan_freedreno.so")
+        t_sha = hashlib.sha256(custom_turnip.read_bytes()).hexdigest()[:12]
+        print(f"  [turnip] Using custom libvulkan_freedreno.so ({custom_turnip.stat().st_size} B, sha256={t_sha})")
+
+    # Generate product_pad3pro.para
+    tgt = cfg["target"]
+    prod_para = dst_dir / "product_pad3pro.para"
+    if brand_mode == "oneplus":
+        para_txt = (
+            f"const.product.brand={tgt['brand']}\n"
+            f"const.product.manufacturer={tgt['manufacturer']}\n"
+            f"const.product.name={tgt['name']}\n"
+            f"const.build.product={tgt['hardware']}\n"
+            f"const.product.model={tgt['model']}\n"
+            f"const.software.model={tgt['model']}\n"
+            f"const.settings.processor_info_display={tgt['processor']}\n"
+        )
+    else:
+        para_txt = (
+            "const.product.brand=HUAWEI\n"
+            "const.product.manufacturer=HUAWEI\n"
+            "const.product.name=HUAWEI MatePad Edge\n"
+            "const.build.product=QXS\n"
+            "const.product.model=QXS-W20\n"
+        )
+    # Compile fast-negative TEE responder (tee_unavailable) statically for aarch64-linux-musl
+    tee_bin = dst_dir / "tee_unavailable"
+    tee_src = root / "src/tee_unavailable.c"
+    if tee_src.is_file():
+        zig = shutil.which("zig")
+        musl_gcc = shutil.which("aarch64-linux-musl-gcc")
+        if zig:
+            subprocess.check_call([
+                zig, "cc", "-target", "aarch64-linux-musl", "-Os", "-static", "-s",
+                "-Wall", "-Wextra", "-Werror", "-o", str(tee_bin), str(tee_src),
+            ])
+        elif musl_gcc:
+            subprocess.check_call([
+                musl_gcc, "-Os", "-static", "-s", "-Wall", "-Wextra", "-Werror",
+                "-o", str(tee_bin), str(tee_src),
+            ])
+        else:
+            raise RuntimeError("Need zig or aarch64-linux-musl-gcc to build tee_unavailable")
+        print(f"  [build] tee_unavailable ({tee_bin.stat().st_size} B)")
+
+    # Deterministic 64-hex UDID derived from Pad 3 Pro serial
+    udid = hashlib.sha256(f"pad3pro:{tgt['serial']}".encode()).hexdigest().upper()
+    para_txt += (
+        f"const.product.udid={udid}\n"
+        "const.product.devicetype=tablet\n"
+        "const.build.characteristics=tablet\n"
+        "const.bms.supportAppTypes=default,tablet,phone,2in1\n"
+        "const.distributed_file_property.enabled=false\n"
+        "const.usb.port.user_hdc.disable=false\n"
+        "const.hdc.secure=0\n"
+        "persist.hdc.auth_bypass=1\n"
+        "persist.sys.graphic.GpuApitype=1\n"
+        "persist.rosen.disableddgr.enabled=1\n"
+        "const.graphic.gl_to_vk_support=true\n"
+    )
+    unlink_and_write(prod_para, para_txt)
+
+    huks_engine_src = root / "work/pad3pro_baseline/libhuks_engine_core_standard.z.so"
+    cmds = [
+        # Board configs
+        "rm etc/fstab.pad3pro",
+        f"write {root / 'overlays/vendor/fstab.pad3pro'} etc/fstab.pad3pro",
+        "set_inode_field etc/fstab.pad3pro mode 0100644",
+        "rm etc/init.pad3pro.cfg",
+        f"write {root / 'overlays/vendor/init.pad3pro.cfg'} etc/init.pad3pro.cfg",
+        "set_inode_field etc/init.pad3pro.cfg mode 0100644",
+        "rm etc/init.pad3pro.usb.cfg",
+        f"write {root / 'overlays/vendor/init.pad3pro.usb.cfg'} etc/init.pad3pro.usb.cfg",
+        "set_inode_field etc/init.pad3pro.usb.cfg mode 0100644",
+        "rm etc/init/tee_unavailable.cfg",
+        f"write {root / 'overlays/vendor/tee_unavailable.cfg'} etc/init/tee_unavailable.cfg",
+        "set_inode_field etc/init/tee_unavailable.cfg mode 0100644",
+        "rm bin/tee_unavailable",
+        f"write {tee_bin} bin/tee_unavailable",
+        "set_inode_field bin/tee_unavailable mode 0100755",
+        "set_inode_field bin/tee_unavailable uid 0",
+        "set_inode_field bin/tee_unavailable gid 2000",
+        "rm etc/param/product_pad3pro.para",
+        f"write {prod_para} etc/param/product_pad3pro.para",
+        "set_inode_field etc/param/product_pad3pro.para mode 0100644",
+        # Also place pure-SW HUKS core engine in /vendor/lib64/passthrough/ (matches Hm2Cix)
+        "rm lib64/passthrough/libhuks_engine_core_standard.z.so",
+        f"write {huks_engine_src} lib64/passthrough/libhuks_engine_core_standard.z.so",
+        "set_inode_field lib64/passthrough/libhuks_engine_core_standard.z.so mode 0100644",
+        # Vulkan ICD JSON pointing to /vendor/lib64/passthrough/libvulkan_freedreno.so
+        "mkdir etc/vulkan",
+        "mkdir etc/vulkan/icd.d",
+        "rm etc/vulkan/icd.d/freedreno_icd.aarch64.json",
+        f"write {root / 'overlays/vendor/freedreno_icd.aarch64.json'} etc/vulkan/icd.d/freedreno_icd.aarch64.json",
+        "set_inode_field etc/vulkan/icd.d/freedreno_icd.aarch64.json mode 0100644",
+        # Passthrough GPU drivers (matching QXS musl passthrough namespace)
+        "rm lib64/libvulkan_freedreno.so",
+        f"write {tmp_gpu / 'libvulkan_freedreno.so'} lib64/libvulkan_freedreno.so",
+        "set_inode_field lib64/libvulkan_freedreno.so mode 0100644",
+        "rm lib64/passthrough/libvulkan_freedreno.so",
+        f"write {tmp_gpu / 'libvulkan_freedreno.so'} lib64/passthrough/libvulkan_freedreno.so",
+        "set_inode_field lib64/passthrough/libvulkan_freedreno.so mode 0100644",
+        "rm lib64/passthrough/libEGL_impl.so",
+        "symlink lib64/passthrough/libEGL_impl.so /system/lib64/libEGL_mesa.so",
+        "rm lib64/passthrough/libGLESv1_impl.so",
+        f"write {tmp_gpu / 'libGLESv1_impl.so'} lib64/passthrough/libGLESv1_impl.so",
+        "set_inode_field lib64/passthrough/libGLESv1_impl.so mode 0100644",
+        "rm lib64/passthrough/libGLESv2_impl.so",
+        f"write {tmp_gpu / 'libGLESv2_impl.so'} lib64/passthrough/libGLESv2_impl.so",
+        "set_inode_field lib64/passthrough/libGLESv2_impl.so mode 0100644",
+        "rm lib64/passthrough/libGLESv3_impl.so",
+        "symlink lib64/passthrough/libGLESv3_impl.so libGLESv2_impl.so",
+        # OMX symlink in /vendor/lib64/
+        "rm lib64/libOMX_Core.z.so",
+        "symlink lib64/libOMX_Core.z.so chipset-sdk/libOMX_Core.z.so",
+    ]
+
+    # Overlay QXS-W20 split SELinux CIL policy + prebuild_sepolicy into vendor/etc/selinux
+    if qxs_selinux.is_dir():
+        cmds.append("mkdir etc/selinux")
+        for dirpath, dirnames, filenames in os.walk(qxs_selinux):
+            dirnames.sort()
+            filenames.sort()
+            rel_d = Path(dirpath).relative_to(qxs_selinux)
+            if str(rel_d) != ".":
+                cmds.append(f"mkdir etc/selinux/{rel_d.as_posix()}")
+            for fn in filenames:
+                src_f = Path(dirpath) / fn
+                rel_f = (rel_d / fn).as_posix() if str(rel_d) != "." else fn
+                cmds.append(f"rm etc/selinux/{rel_f}")
+                cmds.append(f"write {src_f} etc/selinux/{rel_f}")
+                cmds.append(f"set_inode_field etc/selinux/{rel_f} mode 0100644")
+                cmds.append(f"set_inode_field etc/selinux/{rel_f} uid 0")
+                cmds.append(f"set_inode_field etc/selinux/{rel_f} gid 0")
+
+    cmd_file = dst_dir / "vendor_debugfs.cmd"
+    unlink_and_write(cmd_file, "\n".join(cmds) + "\n")
+    subprocess.run(["debugfs", "-w", "-f", str(cmd_file), str(dst_img)],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run(["e2fsck", "-fy", str(dst_img)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    shutil.rmtree(tmp_gpu, ignore_errors=True)
+    print(f"  [OK] vendor_hm.img staged ({dst_img.stat().st_size / (1024*1024):.1f} MiB)")
+
+
+def stage_ramdisk(root: Path) -> None:
+    print("=== [5/5] Staging Pad 3 Pro ramdisk (hm2qcom_early_init + HMOS mountpoints) ===")
+    rd_lz4 = root / "work/pad3pro_baseline/ramdisk.lz4"
+    rd_dir = root / "staging/ramdisk_tree"
+    if rd_dir.exists():
+        shutil.rmtree(rd_dir)
+    rd_dir.mkdir(parents=True)
+
+    p1 = subprocess.Popen(["lz4", "-dc", str(rd_lz4)], stdout=subprocess.PIPE)
+    p2 = subprocess.Popen(["cpio", "-id", "--quiet"], cwd=str(rd_dir), stdin=p1.stdout)
+    p1.stdout.close()
+    rc2 = p2.wait()
+    rc1 = p1.wait()
+    if rc1 != 0 or rc2 != 0:
+        raise RuntimeError(f"Failed unpacking Pad3Pro ramdisk.lz4 (lz4={rc1}, cpio={rc2})")
+
+    # Compile static aarch64 hm2qcom_early_init (native erofs + ext4 + SM8850 GKI + Android LP super)
+    early_src = root / "src/hm2qcom_early_init.c"
+    early_dst = rd_dir / "bin/init_early"
+    zig = shutil.which("zig")
+    musl_gcc = shutil.which("aarch64-linux-musl-gcc")
+    if zig:
+        subprocess.check_call([
+            zig, "cc", "-target", "aarch64-linux-musl", "-Os", "-static", "-s",
+            "-Wall", "-Wextra", "-o", str(early_dst), str(early_src),
+        ])
+    elif musl_gcc:
+        subprocess.check_call([
+            musl_gcc, "-Os", "-static", "-s", "-Wall", "-Wextra",
+            "-o", str(early_dst), str(early_src),
+        ])
+    else:
+        raise RuntimeError("Need zig or aarch64-linux-musl-gcc to build hm2qcom_early_init")
+    os.chmod(early_dst, 0o755)
+    print(f"  [build] hm2qcom_early_init -> bin/init_early ({early_dst.stat().st_size} B)")
+
+    # Create all HMOS mountpoint directories
+    for mp in (
+        "vendor", "sys_prod", "chip_prod", "vendor_dlkm",
+        "cust", "version", "preload", "patch_hw", "anco_hmos",
+        "log", "metadata", "config", "data", "misc",
+    ):
+        (rd_dir / mp).mkdir(parents=True, exist_ok=True)
+
+    # Install updated fstab.required (erofs + ext4)
+    unlink_and_copy(root / "overlays/ramdisk/fstab.required", rd_dir / "etc/fstab.required", mode=0o644)
+
+    # Sync patched musl namespace configs from staged system
+    for ini in (root / "staging/system/system/system/etc").glob("ld-musl-namespace-aarch64*.ini"):
+        unlink_and_copy(ini, rd_dir / "etc" / ini.name, mode=0o644)
+
+    print("  [OK] ramdisk_tree staged")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Stage & patch HMOS 7.0.0.130 for OnePlus Pad 3 Pro")
+    ap.add_argument("--root", required=True)
+    ap.add_argument("--config", required=True)
+    ap.add_argument("--brand", choices=["oneplus", "huawei"], default="oneplus")
+    ap.add_argument("--strip-ai-model", action="store_true", help="Optionally remove 4.6 GiB Kirin ai_model")
+    ap.add_argument("--keep-preload", action="store_true", help="Keep 2.84 GiB preload 3rd-party APPs")
+    args = ap.parse_args()
+
+    root = Path(args.root).resolve()
+    cfg = json.loads(Path(args.config).read_text(encoding="utf-8"))
+
+    stage_system(root, cfg, args.brand)
+    stage_sys_prod(root, cfg, args.brand, args.strip_ai_model)
+    stage_preload(root, args.keep_preload)
+    stage_vendor(root, cfg, args.brand)
+    stage_ramdisk(root)
+    print("=== All partitions staged & patched cleanly ===")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

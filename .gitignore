@@ -1,0 +1,23 @@
+# Downloaded HarmonyOS firmware archives & disk images
+downloads/
+work/
+unpacked/
+out/
+staging/
+logs/
+tmp/
+
+*.zip
+*.bin
+*.APP
+*.img
+*.img.xz
+*.raw
+*.lz4
+*.tar
+*.tar.gz
+*.zst
+*.log
+*.aria2
+__pycache__/
+*.pyc

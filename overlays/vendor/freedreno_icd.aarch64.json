@@ -1,0 +1,14 @@
+{
+    "file_format_version": "1.0",
+    "ICD": {
+        "library_path": "/vendor/lib64/passthrough/libvulkan_freedreno.so",
+        "api_version": "1.4.0",
+        "implementation_version": "1.0.0",
+        "implementation_name": "Mesa Turnip Adreno 840",
+        "interface_version": "1",
+        "spv_versions": [
+            "1.0",
+            "1.1"
+        ]
+    }
+}

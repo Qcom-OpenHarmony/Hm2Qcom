@@ -1,0 +1,13 @@
+# First-stage required mounts for HarmonyOS 7.0 (QXS-W20) on OnePlus Pad 3 Pro (SM8850)
+# First-stage init (super_lp_init) parses Android LP metadata on /dev/block/by-name/super
+# and exposes all logical partitions under /dev/block/mapper/<name>.
+#<src>                                  <mnt_point> <type>  <mnt_flags and options>   <fs_mgr_flags>
+/dev/block/mapper/system                /usr        erofs   ro                        wait,required
+/dev/block/mapper/vendor                /vendor     ext4    ro,barrier=1              wait,required
+/dev/block/mapper/sys_prod              /sys_prod   erofs   ro                        wait,required
+/dev/block/mapper/chip_prod             /chip_prod  ext4    ro,barrier=1              wait,required
+/dev/block/mapper/cust                  /cust       erofs   ro                        wait,required
+/dev/block/mapper/version               /version    erofs   ro                        wait,required
+/dev/block/mapper/preload               /preload    erofs   ro                        wait,required
+/dev/block/mapper/patch_hw              /patch_hw   erofs   ro                        wait,required
+/dev/block/mapper/anco_hmos             /anco_hmos  erofs   ro                        wait,required

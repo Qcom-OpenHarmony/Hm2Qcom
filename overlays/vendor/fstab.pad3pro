@@ -1,0 +1,18 @@
+# Full fstab for HarmonyOS 7.0 (QXS-W20) on OnePlus Pad 3 Pro (SM8850 / OPD2513)
+#<src>                                  <mnt_point>            <type>  <mnt_flags and options>                  <fs_mgr_flags>
+/dev/block/mapper/system                /usr                   erofs   ro                                       wait,required
+/dev/block/mapper/vendor                /vendor                ext4    ro,barrier=1                             wait,required
+/dev/block/mapper/sys_prod              /sys_prod              erofs   ro                                       wait,required
+/dev/block/mapper/chip_prod             /chip_prod             ext4    ro,barrier=1                             wait,required
+/dev/block/mapper/cust                  /cust                  erofs   ro                                       wait
+/dev/block/mapper/version               /version               erofs   ro                                       wait
+/dev/block/mapper/preload               /preload               erofs   ro                                       wait
+/dev/block/mapper/patch_hw              /patch_hw              erofs   ro                                       wait
+/dev/block/mapper/anco_hmos             /anco_hmos             erofs   ro                                       wait
+/dev/block/mapper/vendor_dlkm           /vendor/dlkm           ext4    ro,barrier=1                             wait
+/dev/block/by-name/userdata             /data                  f2fs    discard,noatime,nosuid,nodev             wait,check,quota
+/dev/block/by-name/misc                 /misc                  none    none                                     wait,required
+/dev/block/by-name/modem_a              /vendor/firmware_mnt   vfat    ro                                       wait
+/dev/block/by-name/dsp_a                /vendor/dsp            ext4    ro,nosuid,nodev                          wait
+/dev/block/by-name/bluetooth_a          /vendor/bt_firmware    vfat    ro                                       wait
+/dev/block/by-name/soccp_a              /vendor/soccp_firmware vfat    ro                                       wait

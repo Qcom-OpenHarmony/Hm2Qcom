@@ -1,0 +1,42 @@
+{
+  "device": "QXS-W20",
+  "device_name": "HUAWEI MatePad Edge",
+  "version": "207.0.0.130(SP12C00E130R6P5)",
+  "download_dir": "downloads/QXS-W20_207.0.0.130",
+  "target": {
+    "hardware": "pad3pro",
+    "super_device_size": 16626221056,
+    "brand": "OnePlus",
+    "manufacturer": "OnePlus",
+    "name": "OnePlus Pad 3 Pro",
+    "model": "OPD2513",
+    "processor": "Snapdragon 8 Elite Gen 5",
+    "serial": "4C74D434"
+  },
+  "packages": [
+    {
+      "id": "cust",
+      "filename": "update_full_cust_QXS-W20_all_cn.zip",
+      "url": "http://update.dbankcdn.com/download/data/pub_13/HWHOTA_hota_900_9/0a/v3/jVJqnEXJQ4KSG3booV-9pg/full/update_full_cust_QXS-W20_all_cn.zip",
+      "sha256": "feab3f598133aba25eabaa3e9af65351f469b4c38637cfe163454be07b6f31ce"
+    },
+    {
+      "id": "patch03",
+      "filename": "patch03_updater.zip",
+      "url": "http://update.dbankcdn.com/download/data/pub_13/HWHOTA_hota_900_9/de/v3/k--ABbjWTM2m5eWe0iPCtQ/full/updater.zip",
+      "sha256": "f1b2553f81a3870f85e4ba8c4d3ec6b7808e613500b24974ba6bef70f921ab76"
+    },
+    {
+      "id": "preload",
+      "filename": "update_full_preload_QXS-W20_all_cn_R6.zip",
+      "url": "http://update.dbankcdn.com/download/data/pub_13/HWHOTA_hota_900_9/c0/v3/35mmu4-8RkC_VkU8Q6fjYw/full/update_full_preload_QXS-W20_all_cn_R6.zip",
+      "sha256": "b29d9e84e4f3a6a256842a89e7f0efbbc5ff71aadecfd555d9cb7d1791934996"
+    },
+    {
+      "id": "base",
+      "filename": "update_full_base.zip",
+      "url": "http://update.dbankcdn.com/download/data/pub_13/HWHOTA_hota_900_9/74/v3/cGm7BgXWRmmE-vrWQFhLYA/full/update_full_base.zip",
+      "sha256": "9980ee3d3e1e9256d51a5a0ffd1b01ff2ff4b77c1ecbecb93feddffe41c3cdfe"
+    }
+  ]
+}
