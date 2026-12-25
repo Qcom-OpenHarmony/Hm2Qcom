@@ -103,8 +103,17 @@ fi
 
 echo "=== [4/4] Flashing boot_a, init_boot_a, super ==="
 if [[ "$WIPE" -eq 1 ]] && [[ "$WIPED_VIA_HDC" -eq 0 ]]; then
-    echo "  Wiping/formatting userdata via fastboot -w before flash..."
-    "$FASTBOOT" -w </dev/null
+    if [ -f "${WIN_STAGE_WSL}/userdata_f2fs.img" ]; then
+        echo "  Flashing clean f2fs userdata (${WIN_STAGE_WIN}\\userdata_f2fs.img)..."
+        "$FASTBOOT" flash userdata "${WIN_STAGE_WIN}\\userdata_f2fs.img" </dev/null
+    elif [ -f "${OUT_DIR}/userdata_f2fs.img" ]; then
+        cp -f "${OUT_DIR}/userdata_f2fs.img" "${WIN_STAGE_WSL}/userdata_f2fs.img"
+        echo "  Flashing clean f2fs userdata (${WIN_STAGE_WIN}\\userdata_f2fs.img)..."
+        "$FASTBOOT" flash userdata "${WIN_STAGE_WIN}\\userdata_f2fs.img" </dev/null
+    else
+        echo "  [WARN] userdata_f2fs.img not found; falling back to fastboot -w..."
+        "$FASTBOOT" -w </dev/null
+    fi
 fi
 
 "$FASTBOOT" flash boot_a "${WIN_STAGE_WIN}\\boot.img" </dev/null

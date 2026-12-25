@@ -53,7 +53,7 @@
             <Mode name="default" value="-1 1 2 3"/>
         </Category>
 
-        <Setting id="-1" strategy="5">
+        <Setting id="-1" strategy="4">
             <Category name="LTPO_config">
                 <Ltpo name="switch" value="0"/>
                 <Ltpo name="maxTE" value="360"/>
@@ -70,13 +70,11 @@
                 <DynamicSettings name="translate">
                     <SpeedThresholds name="1" min="0" max="100" preferred_fps="60"/>
                     <SpeedThresholds name="2" min="100" max="300" preferred_fps="90"/>
-                    <SpeedThresholds name="3" min="300" max="700" preferred_fps="120"/>
-                    <SpeedThresholds name="4" min="700" max="-1" preferred_fps="144"/>
+                    <SpeedThresholds name="3" min="300" max="-1" preferred_fps="120"/>
                 </DynamicSettings>
                 <DynamicSettings name="scale">
                     <SpeedThresholds name="1" min="0" max="100" preferred_fps="60"/>
-                    <SpeedThresholds name="2" min="100" max="500" preferred_fps="120"/>
-                    <SpeedThresholds name="3" min="500" max="-1" preferred_fps="144"/>
+                    <SpeedThresholds name="2" min="100" max="-1" preferred_fps="120"/>
                 </DynamicSettings>
                 <DynamicSettings name="rotation">
                     <SpeedThresholds name="1" min="0" max="-1" preferred_fps="120"/>
@@ -86,8 +84,7 @@
                 <DynamicSettings name="scroller">
                     <SpeedThresholds name="1" min="0" max="100" preferred_fps="60"/>
                     <SpeedThresholds name="2" min="100" max="300" preferred_fps="90"/>
-                    <SpeedThresholds name="3" min="300" max="700" preferred_fps="120"/>
-                    <SpeedThresholds name="4" min="700" max="-1" preferred_fps="144"/>
+                    <SpeedThresholds name="3" min="300" max="-1" preferred_fps="120"/>
                 </DynamicSettings>
             </Category>
         </Setting>

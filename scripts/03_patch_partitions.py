@@ -71,6 +71,51 @@ SYSTEM_BINARY_PATCHES = (
             (0x9760C, "73f90736", "cbffff17"),                  # ReportFault: b epilogue instead of tbz
         ),
     ),
+    (
+        "bin/nwebspawn",
+        "6f9598d018f207c4db8f24b458904ae849e1f73a9cf7518a98edd76db690177f",
+        # VA 0xdfbc (FOFF 0xcfbc) right before clone@plt in appspawn_server.c:
+        # Replace free NOP with `and w2, w2, #0xcfffffff` to clear CLONE_NEWPID | CLONE_NEWUSER
+        # (SM8850 GKI 6.12 has CONFIG_PID_NS/USER_NS disabled; fixes ArkWeb/Browser render process launch).
+        ((0xCFBC, "1f2003d5", "42740212"),),
+    ),
+    (
+        "lib64/libmemmgrservice.z.so",
+        "95074fed8c9c0c16af0827b72673f7030eb59d7700e72b7a879ed0efc6939367",
+        # VA 0x18f2e8 (FOFF 0x18e2e8) in MemMgrService::Init:
+        # NOP `tbz w0, #0, 0x18f408` after ReclaimStrategyManager::Init() so missing Huawei
+        # /dev/memcg/memory.zswapd_* nodes do not abort OnStart before publishing SA:1909
+        # (eliminates system-wide 2.4-3.6s GetSaWrap SA:1909 stalls).
+        ((0x18E2E8, "00090036", "1f2003d5"),),
+    ),
+    (
+        "lib64/liberms.z.so",
+        "aba5cbae71013a04ceb8d61fd70239071156e026a5ffddb5d7746e7a3dce39f8",
+        # VA 0x140470 (FOFF 0x13f470) in KeyNegotiationService::CheckKeyNegotiation:
+        # NOP `b.eq 0x1404ac` so sideloaded unencrypted AppGallery HAPs (e.g. QQ) are not
+        # intercepted by cloud/TEE KeyNegotiationAbility ("正在验证应用").
+        ((0x13F470, "e0010054", "1f2003d5"),),
+    ),
+    (
+        "lib64/libactivation_lock_service.z.so",
+        "f016050c7a4d4c5e32959a1596869d5f523aebfde2803a14ed079a994f671449",
+        # VA 0x4a1c8 (FOFF 0x491c8) in Task::CheckBypass:
+        # Return 1 (`mov w0, #1; ret`) so OOBE sceneId=1001 takes the built-in
+        # NotifyLocalLockStatus(unlocked) bypass instead of failing with 1010004 (missing Kirin SocId).
+        ((0x491C8, "2f0100f0efc141f9", "20008052c0035fd6"),),
+    ),
+)
+
+# Verified binary patches for Pad 3 Pro SM8850 vendor libraries.
+VENDOR_BINARY_PATCHES = (
+    (
+        "lib64/libdisplay_composer_vendor.z.so",
+        "c823d686b3f41efc6dcb7353af003f2d8a46d6535d73fe713653090be02f3140",
+        # VA 0x15c40 (FOFF 0x14c40) in DrmConnector::SetBrightness:
+        # Commercial HMOS passes 16-bit backlight levels (0..65535); replace min(level, maxBr)
+        # with `lsr w3, w20, #4; nop` to map 0..65535 -> 0..4095 exact while keeping 0..255 scaling.
+        ((0x14C40, "1f01146b0331941a", "837e04531f2003d5"),),
+    ),
 )
 
 
@@ -176,6 +221,9 @@ def stage_system(root: Path, cfg: dict, brand_mode: str) -> None:
         "const.product.devicetype": "tablet",
         "const.hdc.secure": "0",
         "const.security.developermode.state": "true",
+        "const.cust.devmodel": "QXS-W20",
+        "const.cust.vendor": "all",
+        "const.cust.region": "cn",
     }
     if brand_mode == "oneplus":
         ohos_updates.update({
@@ -207,8 +255,15 @@ def stage_system(root: Path, cfg: dict, brand_mode: str) -> None:
         )
         unlink_and_write(hdcd_cfg_p, txt)
 
-    # 5. Disable Kirin TEE (teecd/tlogcat) & missing kernel xpm/verity sysctls in key_enable.cfg
-    for disable_cfg in ("teecd.cfg", "tlogcat.cfg", "key_enable.cfg"):
+    # 5. Disable Kirin-only TEE/HDI daemons (teecd/tlogcat/key_enable + display_engine/msdp
+    #    which spin-loop on absent Kirin HDIs and stall powermgr/wifi/netmanager for 2-10s).
+    for disable_cfg in (
+        "teecd.cfg",
+        "tlogcat.cfg",
+        "key_enable.cfg",
+        "display_engine_service.cfg",
+        "msdp_musl.cfg",
+    ):
         p = sys_dir / "etc/init" / disable_cfg
         if p.is_file():
             unlink_and_write(p, "{\n    \"jobs\" : [],\n    \"services\" : []\n}\n")
@@ -293,11 +348,12 @@ def stage_system(root: Path, cfg: dict, brand_mode: str) -> None:
                     f"want {old_hex}, got {bytes(raw[off:off + len(old_b)]).hex()}"
                 )
             raw[off:off + len(new_b)] = new_b
-        # Break hardlink before writing patched ELF
+        # Break hardlink before writing patched ELF while preserving executable bits (e.g. bin/nwebspawn)
+        orig_mode = target.lstat().st_mode & 0o777
         target.unlink()
         target.write_bytes(raw)
-        os.chmod(target, 0o644)
-        print(f"  [patch-elf] {rel_path} patched ({len(patches)} site(s))")
+        os.chmod(target, orig_mode or 0o644)
+        print(f"  [patch-elf] {rel_path} patched ({len(patches)} site(s), mode={oct(orig_mode)})")
 
     # 10c. Ensure execute-only files (e.g. /system/bin/vm_quit 0001) are readable for EROFS repacking
     # Break hardlinks before chmod so work/qxs_fs/ remains untouched; system_fs_config preserves real mode.
@@ -537,6 +593,9 @@ def stage_vendor(root: Path, cfg: dict, brand_mode: str) -> None:
     udid = hashlib.sha256(f"pad3pro:{tgt['serial']}".encode()).hexdigest().upper()
     para_txt += (
         f"const.product.udid={udid}\n"
+        "const.cust.devmodel=QXS-W20\n"
+        "const.cust.vendor=all\n"
+        "const.cust.region=cn\n"
         "const.product.devicetype=tablet\n"
         "const.build.characteristics=tablet\n"
         "const.bms.supportAppTypes=default,tablet,phone,2in1\n"
@@ -606,6 +665,42 @@ def stage_vendor(root: Path, cfg: dict, brand_mode: str) -> None:
     ]
 
     # Overlay QXS-W20 split SELinux CIL policy + prebuild_sepolicy into vendor/etc/selinux
+    # Also apply verified vendor ELF patches (e.g. DrmConnector::SetBrightness 16-bit scaling).
+    tmp_vpatch = dst_dir / "tmp_vpatch"
+    tmp_vpatch.mkdir(exist_ok=True)
+    for rel_path, expected_sha, patches in VENDOR_BINARY_PATCHES:
+        out_f = tmp_vpatch / Path(rel_path).name
+        subprocess.run(
+            ["debugfs", "-R", f"dump {rel_path} {out_f}", str(dst_img)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        if not out_f.is_file():
+            raise FileNotFoundError(f"Missing vendor patch target: {rel_path}")
+        raw = bytearray(out_f.read_bytes())
+        actual_sha = hashlib.sha256(raw).hexdigest()
+        if actual_sha != expected_sha:
+            raise RuntimeError(
+                f"SHA-256 mismatch for vendor {rel_path}: expected {expected_sha}, got {actual_sha}"
+            )
+        for off, old_hex, new_hex in patches:
+            old_b = bytes.fromhex(old_hex)
+            new_b = bytes.fromhex(new_hex)
+            if bytes(raw[off:off + len(old_b)]) != old_b:
+                raise RuntimeError(
+                    f"Unexpected bytes in vendor {rel_path} at {off:#x}: "
+                    f"want {old_hex}, got {bytes(raw[off:off + len(old_b)]).hex()}"
+                )
+            raw[off:off + len(new_b)] = new_b
+        out_f.write_bytes(raw)
+        cmds.extend([
+            f"rm {rel_path}",
+            f"write {out_f} {rel_path}",
+            f"set_inode_field {rel_path} mode 0100644",
+            f"set_inode_field {rel_path} uid 0",
+            f"set_inode_field {rel_path} gid 0",
+        ])
+        print(f"  [patch-vendor-elf] {rel_path} patched ({len(patches)} site(s))")
+
     if qxs_selinux.is_dir():
         cmds.append("mkdir etc/selinux")
         for dirpath, dirnames, filenames in os.walk(qxs_selinux):
@@ -629,6 +724,7 @@ def stage_vendor(root: Path, cfg: dict, brand_mode: str) -> None:
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     subprocess.run(["e2fsck", "-fy", str(dst_img)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     shutil.rmtree(tmp_gpu, ignore_errors=True)
+    shutil.rmtree(tmp_vpatch, ignore_errors=True)
     print(f"  [OK] vendor_hm.img staged ({dst_img.stat().st_size / (1024*1024):.1f} MiB)")
 
 
