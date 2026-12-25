@@ -111,10 +111,21 @@ VENDOR_BINARY_PATCHES = (
     (
         "lib64/libdisplay_composer_vendor.z.so",
         "c823d686b3f41efc6dcb7353af003f2d8a46d6535d73fe713653090be02f3140",
-        # VA 0x15c40 (FOFF 0x14c40) in DrmConnector::SetBrightness:
-        # Commercial HMOS passes 16-bit backlight levels (0..65535); replace min(level, maxBr)
-        # with `lsr w3, w20, #4; nop` to map 0..65535 -> 0..4095 exact while keeping 0..255 scaling.
-        ((0x14C40, "1f01146b0331941a", "837e04531f2003d5"),),
+        (
+            # VA 0x15c40 (FOFF 0x14c40) in DrmConnector::SetBrightness:
+            # Commercial HMOS passes 16-bit backlight levels (0..65535); replace min(level, maxBr)
+            # with `lsr w3, w20, #4; nop` to map 0..65535 -> 0..4095 exact while keeping 0..255 scaling.
+            (0x14C40, "1f01146b0331941a", "837e04531f2003d5"),
+            # VA 0x36c20 (FOFF 0x35c20) in HdiSession::HandleHotplug(int):
+            # Unlock HdiSession::mMutex ([sp,#8]) around DoHotPlugCallback (OnHotPlug Binder IPC
+            # into render_service) and re-lock afterward to eliminate the AB-BA deadlock that caused
+            # 15s render_service SERVICE_BLOCK sysfreeze whenever a DisplayPort cable was plugged in.
+            (
+                0x35C20,
+                "a2a28452fc03002a08000012600080526100805202a0a172a3feff90639c3791c4feff9084ec1591e50318aa86118052e703132ae80300b9",
+                "fc03002ab42a40f9b40300b4e00740f988050094880a41a981030012e003132a00013fd6940240f974ffffb5e00740f97c05009412000014",
+            ),
+        ),
     ),
 )
 
