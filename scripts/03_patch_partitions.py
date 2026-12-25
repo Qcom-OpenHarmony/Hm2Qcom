@@ -255,18 +255,44 @@ def stage_system(root: Path, cfg: dict, brand_mode: str) -> None:
         )
         unlink_and_write(hdcd_cfg_p, txt)
 
-    # 5. Disable Kirin-only TEE/HDI daemons (teecd/tlogcat/key_enable + display_engine/msdp
-    #    which spin-loop on absent Kirin HDIs and stall powermgr/wifi/netmanager for 2-10s).
+    # 5. Disable Kirin-only TEE/HDI daemons (teecd/tlogcat/key_enable + msdp which
+    #    spin-loops on absent Kirin HDIs; keep display_engine_service enabled so
+    #    powermgr/aps_manager do not spam NF SA:65962).
     for disable_cfg in (
         "teecd.cfg",
         "tlogcat.cfg",
         "key_enable.cfg",
-        "display_engine_service.cfg",
         "msdp_musl.cfg",
     ):
         p = sys_dir / "etc/init" / disable_cfg
         if p.is_file():
             unlink_and_write(p, "{\n    \"jobs\" : [],\n    \"services\" : []\n}\n")
+
+    # 5b. Resolve QXS-W20/all/cn directly in baselayer.cfg because libhmos_cust_init.z.so
+    #     evaluates it before ohos.para is loaded (activates /system/variant/tablet/{base,china},
+    #     /sys_prod/variant/hw_oem/QXS-W20 -> /sys_prod/variant/region_comm/china 6x10 tablet grid).
+    baselayer_p = sys_dir / "etc/cust/baselayer.cfg"
+    if baselayer_p.is_file():
+        btxt = baselayer_p.read_text(encoding="utf-8")
+        btxt = btxt.replace("${const.cust.devmodel:-factory}", "QXS-W20")
+        btxt = btxt.replace("${const.cust.devmodel}", "QXS-W20")
+        btxt = btxt.replace("${const.cust.vendor}", "all")
+        btxt = btxt.replace("${const.cust.region}", "cn")
+        unlink_and_write(baselayer_p, btxt)
+
+    # 5c. Keep USB HDC enabled across tablet variant hw_defaults.para layers
+    for vpara in (
+        "variant/tablet/base/etc/param/hw_defaults.para",
+        "variant/tablet/china/etc/param/hw_defaults.para",
+    ):
+        patch_para_file(sys_dir / vpara, {
+            "const.usb.port.user_hdc.disable": "false",
+        })
+
+    # 5d. Enable Turnip Vulkan backend for ArkWeb/Browser (default GLES/EGL renders white page)
+    patch_para_file(sys_dir / "etc/param/web.para", {
+        "web.ohos.vulkan": "true",
+    })
 
     # 6. Clean up huks_service.cfg (remove missing hks_compatibility_bin exec)
     huks_cfg_p = sys_dir / "etc/init/huks_service.cfg"
@@ -439,6 +465,7 @@ def stage_sys_prod(root: Path, cfg: dict, brand_mode: str, strip_ai_model: bool)
 
     para_targets = [
         "etc/param/hw_defaults.para",
+        "variant/hw_oem/factory/etc/param/hw_defaults.para",
         "variant/hw_oem/QXS-W20/etc/param/hw_defaults.para",
         "variant/region_comm/china/etc/param/hw_defaults.para",
     ]

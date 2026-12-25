@@ -1,3 +1,102 @@
+diff --git a/include/vulkan/vulkan_ohos.h b/include/vulkan/vulkan_ohos.h
+index 9a8efa5..3c64da5 100644
+--- a/include/vulkan/vulkan_ohos.h
++++ b/include/vulkan/vulkan_ohos.h
+@@ -123,8 +123,82 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateSurfaceOHOS(
+ #endif
+ #endif
+ 
++
++#ifndef VK_EXTERNAL_MEMORY_HANDLE_TYPE_OHOS_NATIVE_BUFFER_BIT_OHOS
++#define VK_EXTERNAL_MEMORY_HANDLE_TYPE_OHOS_NATIVE_BUFFER_BIT_OHOS ((VkExternalMemoryHandleTypeFlagBits)0x00002000)
++#endif
++
++// VK_OHOS_native_buffer (OpenHarmony WSI loader <-> ICD extension)
++#ifndef VK_OHOS_native_buffer
++#define VK_OHOS_native_buffer 1
++struct OHBufferHandle;
++#define VK_OHOS_NATIVE_BUFFER_SPEC_VERSION 1
++#define VK_OHOS_NATIVE_BUFFER_EXTENSION_NAME "VK_OHOS_native_buffer"
++
++#ifndef VK_STRUCTURE_TYPE_NATIVE_BUFFER_OHOS
++#define VK_STRUCTURE_TYPE_NATIVE_BUFFER_OHOS ((VkStructureType)1000453001)
++#endif
++#ifndef VK_STRUCTURE_TYPE_SWAPCHAIN_IMAGE_CREATE_INFO_OHOS
++#define VK_STRUCTURE_TYPE_SWAPCHAIN_IMAGE_CREATE_INFO_OHOS ((VkStructureType)1000453002)
++#endif
++#ifndef VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENTATION_PROPERTIES_OHOS
++#define VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENTATION_PROPERTIES_OHOS ((VkStructureType)1000453003)
++#endif
++
++typedef enum VkSwapchainImageUsageFlagBitsOHOS {
++    VK_SWAPCHAIN_IMAGE_USAGE_SHARED_BIT_OHOS = 0x00000001,
++    VK_SWAPCHAIN_IMAGE_USAGE_FLAG_BITS_MAX_ENUM_OHOS = 0x7FFFFFFF
++} VkSwapchainImageUsageFlagBitsOHOS;
++typedef VkFlags VkSwapchainImageUsageFlagsOHOS;
++
++typedef struct VkNativeBufferOHOS {
++    VkStructureType         sType;
++    const void*             pNext;
++    struct OHBufferHandle*  handle;
++} VkNativeBufferOHOS;
++
++typedef struct VkSwapchainImageCreateInfoOHOS {
++    VkStructureType                   sType;
++    const void*                       pNext;
++    VkSwapchainImageUsageFlagsOHOS    usage;
++} VkSwapchainImageCreateInfoOHOS;
++
++typedef struct VkPhysicalDevicePresentationPropertiesOHOS {
++    VkStructureType    sType;
++    void*              pNext;
++    VkBool32           sharedImage;
++} VkPhysicalDevicePresentationPropertiesOHOS;
++
++typedef VkResult (VKAPI_PTR *PFN_vkGetSwapchainGrallocUsageOHOS)(VkDevice device, VkFormat format, VkImageUsageFlags imageUsage, uint64_t* grallocUsage);
++typedef VkResult (VKAPI_PTR *PFN_vkAcquireImageOHOS)(VkDevice device, VkImage image, int32_t nativeFenceFd, VkSemaphore semaphore, VkFence fence);
++typedef VkResult (VKAPI_PTR *PFN_vkQueueSignalReleaseImageOHOS)(VkQueue queue, uint32_t waitSemaphoreCount, const VkSemaphore* pWaitSemaphores, VkImage image, int32_t* pNativeFenceFd);
++
++#ifndef VK_NO_PROTOTYPES
++VKAPI_ATTR VkResult VKAPI_CALL vkGetSwapchainGrallocUsageOHOS(
++    VkDevice                                    device,
++    VkFormat                                    format,
++    VkImageUsageFlags                           imageUsage,
++    uint64_t*                                   grallocUsage);
++
++VKAPI_ATTR VkResult VKAPI_CALL vkAcquireImageOHOS(
++    VkDevice                                    device,
++    VkImage                                     image,
++    int32_t                                     nativeFenceFd,
++    VkSemaphore                                 semaphore,
++    VkFence                                     fence);
++
++VKAPI_ATTR VkResult VKAPI_CALL vkQueueSignalReleaseImageOHOS(
++    VkQueue                                     queue,
++    uint32_t                                    waitSemaphoreCount,
++    const VkSemaphore*                          pWaitSemaphores,
++    VkImage                                     image,
++    int32_t*                                    pNativeFenceFd);
++#endif
++#endif /* VK_OHOS_native_buffer */
++
+ #ifdef __cplusplus
+ }
+ #endif
+ 
++
+ #endif
+diff --git a/src/freedreno/vulkan/meson.build b/src/freedreno/vulkan/meson.build
+index 2b5eafe..6ee5c56 100644
+--- a/src/freedreno/vulkan/meson.build
++++ b/src/freedreno/vulkan/meson.build
+@@ -47,6 +47,7 @@ libtu_files = files(
+   'tu_event.cc',
+   'tu_formats.cc',
+   'tu_image.cc',
++  'tu_ohos.cc',
+   'tu_knl.cc',
+   'tu_lrz.cc',
+   'tu_nir_lower_demote_samples.cc',
 diff --git a/src/freedreno/vulkan/tu_device.cc b/src/freedreno/vulkan/tu_device.cc
 index d735338..4c03695 100644
 --- a/src/freedreno/vulkan/tu_device.cc
@@ -107,8 +206,46 @@ index 0ef3a06..b70a43b 100644
  };
  VK_DEFINE_NONDISP_HANDLE_CASTS(tu_device_memory, vk.base, VkDeviceMemory,
                                 VK_OBJECT_TYPE_DEVICE_MEMORY)
+diff --git a/src/freedreno/vulkan/tu_formats.cc b/src/freedreno/vulkan/tu_formats.cc
+index 4417f8b..1e005d2 100644
+--- a/src/freedreno/vulkan/tu_formats.cc
++++ b/src/freedreno/vulkan/tu_formats.cc
+@@ -757,6 +757,19 @@ tu_get_external_image_format_properties(
+    assert(handleType !=
+           VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID);
+    switch (handleType) {
++#ifdef VK_USE_PLATFORM_OHOS
++   case VK_EXTERNAL_MEMORY_HANDLE_TYPE_OH_NATIVE_BUFFER_BIT_OHOS:
++   case VK_EXTERNAL_MEMORY_HANDLE_TYPE_OHOS_NATIVE_BUFFER_BIT_OHOS:
++      flags = VK_EXTERNAL_MEMORY_FEATURE_DEDICATED_ONLY_BIT |
++              VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT |
++              VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT;
++      compat_flags = export_flags =
++         handleType |
++         VK_EXTERNAL_MEMORY_HANDLE_TYPE_OH_NATIVE_BUFFER_BIT_OHOS |
++         VK_EXTERNAL_MEMORY_HANDLE_TYPE_OHOS_NATIVE_BUFFER_BIT_OHOS |
++         VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
++      break;
++#endif
+    case VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT:
+    case VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT:
+       switch (pImageFormatInfo->type) {
+@@ -865,6 +878,13 @@ tu_GetPhysicalDeviceImageFormatProperties2(
+       case VK_STRUCTURE_TYPE_IMAGE_COMPRESSION_PROPERTIES_EXT:
+          compression_props = static_cast<VkImageCompressionPropertiesEXT *>(s);
+          break;
++#ifdef VK_USE_PLATFORM_OHOS
++      case VK_STRUCTURE_TYPE_NATIVE_BUFFER_USAGE_OHOS: {
++         auto *nb_usage = static_cast<VkNativeBufferUsageOHOS *>(s);
++         nb_usage->OHOSNativeBufferUsage = (1ULL << 3) | (1ULL << 8) | (1ULL << 9) | (1ULL << 10);
++         break;
++      }
++#endif
+       default:
+          break;
+       }
 diff --git a/src/freedreno/vulkan/tu_image.cc b/src/freedreno/vulkan/tu_image.cc
-index ac092eb..e4d2c3a 100644
+index ac092eb..2308c35 100644
 --- a/src/freedreno/vulkan/tu_image.cc
 +++ b/src/freedreno/vulkan/tu_image.cc
 @@ -8,6 +8,7 @@
@@ -119,7 +256,7 @@ index ac092eb..e4d2c3a 100644
  
  #include "drm-uapi/drm_fourcc.h"
  
-@@ -1044,18 +1045,67 @@ tu_CreateImage(VkDevice _device,
+@@ -1044,18 +1045,69 @@ tu_CreateImage(VkDevice _device,
        modifier = eci.drmFormatModifier;
     }
  
@@ -149,6 +286,8 @@ index ac092eb..e4d2c3a 100644
 +         effective_ci = &ohos_local_ci;
 +      } else if (ohos_ext_mem && tu_ohos_is_external_handle_type(ohos_ext_mem->handleTypes)) {
 +         modifier = DRM_FORMAT_MOD_LINEAR;
++         ohos_local_ci.tiling = VK_IMAGE_TILING_LINEAR;
++         effective_ci = &ohos_local_ci;
 +         image->ohos_external = true;
 +         image->ohos_saved_ci = *pCreateInfo;
 +         image->ohos_saved_ci.pNext = NULL;
@@ -196,7 +335,7 @@ index ac092eb..e4d2c3a 100644
     }
  
     if (pCreateInfo->flags & VK_IMAGE_CREATE_SPARSE_BINDING_BIT) {
-@@ -1130,6 +1180,13 @@ tu_DestroyImage(VkDevice _device,
+@@ -1130,6 +1182,13 @@ tu_DestroyImage(VkDevice _device,
                                  image->iova, image->total_size,
                                  VK_DEVICE_ADDRESS_BINDING_TYPE_UNBIND_EXT);
  
@@ -210,14 +349,13 @@ index ac092eb..e4d2c3a 100644
     vk_image_destroy(&device->vk, pAllocator, &image->vk);
  }
  
-@@ -1165,6 +1222,58 @@ tu_image_bind(struct tu_device *device,
+@@ -1165,6 +1224,57 @@ tu_image_bind(struct tu_device *device,
     }
  
     assert(mem);
 +#ifdef VK_USE_PLATFORM_OHOS
 +   uint32_t ohos_planes_cnt = vk_format_get_plane_count(image->vk.format);
-+   if (image->ohos_external && mem->ohos_stride > 0 &&
-+       (ohos_planes_cnt > 1 || image->layout[0].pitch0 != mem->ohos_stride)) {
++   if (image->ohos_external && mem->ohos_stride > 0) {
 +      VkSubresourceLayout ohos_planes[TU_MAX_PLANE_COUNT];
 +      memset(ohos_planes, 0, sizeof(ohos_planes));
 +      if (ohos_planes_cnt == 1) {
@@ -269,6 +407,45 @@ index ac092eb..e4d2c3a 100644
     image->mem = mem;
     image->mem_offset = offset;
     image->iova = mem->iova + offset;
+diff --git a/src/freedreno/vulkan/tu_image.h b/src/freedreno/vulkan/tu_image.h
+index 942cdfc..ec4bb56 100644
+--- a/src/freedreno/vulkan/tu_image.h
++++ b/src/freedreno/vulkan/tu_image.h
+@@ -49,6 +49,12 @@ struct tu_image
+     * appear on an image that reaches a render pass.
+     */
+    uint64_t id;
++
++#ifdef VK_USE_PLATFORM_OHOS
++   bool ohos_external;
++   VkImageCreateInfo ohos_saved_ci;
++   VkDeviceMemory ohos_anb_memory;
++#endif
+ };
+ VK_DEFINE_NONDISP_HANDLE_CASTS(tu_image, vk.base, VkImage, VK_OBJECT_TYPE_IMAGE)
+ 
+diff --git a/src/vulkan/runtime/vk_device_memory.c b/src/vulkan/runtime/vk_device_memory.c
+index b98f62a..d7e47c2 100644
+--- a/src/vulkan/runtime/vk_device_memory.c
++++ b/src/vulkan/runtime/vk_device_memory.c
+@@ -83,6 +83,17 @@ vk_device_memory_create(struct vk_device *device,
+ #endif /* defined(VK_USE_PLATFORM_ANDROID_KHR) && ANDROID_API_LEVEL >= 26 */
+       }
+ 
++#ifdef VK_USE_PLATFORM_OHOS
++      case VK_STRUCTURE_TYPE_IMPORT_NATIVE_BUFFER_INFO_OHOS: {
++         const VkImportNativeBufferInfoOHOS *ohos_info = ext;
++         if (ohos_info->buffer) {
++            mem->import_handle_type =
++               VK_EXTERNAL_MEMORY_HANDLE_TYPE_OH_NATIVE_BUFFER_BIT_OHOS;
++         }
++         break;
++      }
++#endif
++
+       case VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR: {
+          const VkImportMemoryFdInfoKHR *fd_info = ext;
+          if (fd_info->handleType) {
 diff --git a/src/vulkan/runtime/vk_image.c b/src/vulkan/runtime/vk_image.c
 index 47f62f3..6fc917b 100644
 --- a/src/vulkan/runtime/vk_image.c
@@ -308,6 +485,32 @@ index 47f62f3..6fc917b 100644
     const VkImageCompressionControlEXT *compr_info =
        vk_find_struct_const(pCreateInfo->pNext, IMAGE_COMPRESSION_CONTROL_EXT);
     if (compr_info)
+diff --git a/src/vulkan/runtime/vk_queue.c b/src/vulkan/runtime/vk_queue.c
+index c2b8fc1..cd2a82f 100644
+--- a/src/vulkan/runtime/vk_queue.c
++++ b/src/vulkan/runtime/vk_queue.c
+@@ -1275,7 +1275,7 @@ vk_queue_finish(struct vk_queue *queue)
+       vk_queue_submit_destroy(queue, submit);
+    }
+ 
+-#ifdef VK_USE_PLATFORM_ANDROID_KHR
++#if defined(VK_USE_PLATFORM_ANDROID_KHR) || defined(VK_USE_PLATFORM_OHOS)
+    if (queue->anb_semaphore != VK_NULL_HANDLE) {
+       struct vk_device *device = queue->base.device;
+       device->dispatch_table.DestroySemaphore(vk_device_to_handle(device),
+diff --git a/src/vulkan/runtime/vk_queue.h b/src/vulkan/runtime/vk_queue.h
+index ff880aa..bac0d80 100644
+--- a/src/vulkan/runtime/vk_queue.h
++++ b/src/vulkan/runtime/vk_queue.h
+@@ -162,6 +162,8 @@ struct vk_queue {
+     * image for implementations requiring such (e.g. for layout transition).
+     */
+    VkSemaphore anb_semaphore;
++#elif defined(VK_USE_PLATFORM_OHOS)
++   VkSemaphore anb_semaphore;
+ #endif
+ 
+    /* VK_KHR_internally_synchronized_queues */
 diff --git a/src/vulkan/runtime/vk_ycbcr_conversion.c b/src/vulkan/runtime/vk_ycbcr_conversion.c
 index f754a4d..1f26da7 100644
 --- a/src/vulkan/runtime/vk_ycbcr_conversion.c
@@ -367,3 +570,16 @@ index f754a4d..1f26da7 100644
     } else {
        /* The Vulkan 1.1.95 spec says:
         *
+diff --git a/src/vulkan/util/vk_extensions.py b/src/vulkan/util/vk_extensions.py
+index 60a6356..f598a0f 100644
+--- a/src/vulkan/util/vk_extensions.py
++++ b/src/vulkan/util/vk_extensions.py
+@@ -75,7 +75,7 @@ class Extension:
+         name = ext_elem.attrib['name']
+         number = int(ext_elem.attrib['number'])
+         supported = get_api_list(ext_elem.attrib['supported'])
+-        if name == 'VK_ANDROID_native_buffer':
++        if name in ('VK_ANDROID_native_buffer', 'VK_OHOS_native_buffer'):
+             assert not supported
+             supported = ['vulkan']
+ 
