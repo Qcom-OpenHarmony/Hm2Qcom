@@ -118,6 +118,17 @@ SYSTEM_BINARY_PATCHES = (
             ),
         ),
     ),
+    (
+        "lib64/libskia_canvaskit.z.so",
+        "f046f4575e6f2f798a92c2412e85eead7f857c2e09cfbb20fd72a314a4656251",
+        # VA 0x6e30ac (FOFF 0x6e20ac) in GrVkCaps::applyDriverCorrectnessWorkarounds:
+        # NOP `and x8, x8, #0xffffffffffffff7f` for kQualcomm_VkVendor (0x5143) so
+        # fInputAttachmentSupport (bit 7) stays enabled on Mesa Turnip (matching Maleoon/Mali).
+        # Prevents falling back to Skia's dstCopy (vkCmdCopyImage) path whose bottom-left Y-flip
+        # sampled unwritten scratch memory in the bottom half of 1024x256, corrupting the
+        # DynamicBrightnessBlender clock date/lunar row on both lockscreen and home screen.
+        ((0x6E20AC, "08f97892", "1f2003d5"),),
+    ),
 )
 
 # Verified binary patches for Pad 3 Pro SM8850 vendor libraries.
