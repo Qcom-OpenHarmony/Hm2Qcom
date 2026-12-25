@@ -1,0 +1,277 @@
+--- /home/ohctf/qcom_oplus_oh7/device/soc/qualcomm/sm8850/codec/sm8850_v4l2_component.h	2026-12-24 14:01:47.818914646 +0800
++++ /home/ohctf/port_work/codec_build/sm8850_v4l2_component.h	2026-12-25 13:56:09.912110850 +0800
+@@ -140,6 +140,7 @@
+     void CloseV4l2DeviceLocked();
+     bool ConfigureV4l2FormatsLocked();
+     bool ApplyEncoderControlsLocked();
++    bool ApplyDecoderControlsLocked();
+     bool EnsureV4l2OutReadyLocked();
+     bool EnsureV4l2CapReadyLocked();
+     void StreamOffQueueLocked(PortState &port, uint32_t v4l2Type);
+@@ -194,6 +195,8 @@
+     bool inputEosSent_ = false;
+     bool outputEosEmitted_ = false;
+     bool gotAnyDecodedFrame_ = false;
++    bool decLowLatency_ = false;
++    bool decIsP010_ = false;
+ 
+     // Encoder parameters
+     uint32_t encBitrate_ = 4000000;
+--- /home/ohctf/qcom_oplus_oh7/device/soc/qualcomm/sm8850/codec/sm8850_v4l2_component.cpp	2026-12-24 14:01:47.818914646 +0800
++++ /home/ohctf/port_work/codec_build/sm8850_v4l2_component.cpp	2026-12-25 13:56:09.951342601 +0800
+@@ -93,6 +93,64 @@
+     }
+ }
+ 
++// Copy semi-planar NV12 -> NV21 (or NV21 -> NV12) by swapping U/V bytes in the chroma plane
++static void CopySemiPlanar420SwapUV(const uint8_t *src, uint32_t srcBpl, uint32_t srcSliceH,
++                                    uint8_t *dst, uint32_t dstBpl, uint32_t dstSliceH,
++                                    uint32_t copyW, uint32_t copyH)
++{
++    uint32_t rowBytes = std::min({copyW, srcBpl, dstBpl});
++    for (uint32_t y = 0; y < copyH; ++y) {
++        std::memcpy(dst + static_cast<size_t>(y) * dstBpl,
++                    src + static_cast<size_t>(y) * srcBpl, rowBytes);
++    }
++    const uint8_t *srcUv = src + static_cast<size_t>(srcBpl) * srcSliceH;
++    uint8_t *dstUv = dst + static_cast<size_t>(dstBpl) * dstSliceH;
++    uint32_t uvH = copyH / 2;
++    uint32_t pairs = rowBytes / 2;
++    for (uint32_t y = 0; y < uvH; ++y) {
++        const uint16_t *s16 = reinterpret_cast<const uint16_t *>(srcUv + static_cast<size_t>(y) * srcBpl);
++        uint16_t *d16 = reinterpret_cast<uint16_t *>(dstUv + static_cast<size_t>(y) * dstBpl);
++        for (uint32_t x = 0; x < pairs; ++x) {
++            d16[x] = __builtin_bswap16(s16[x]);
++        }
++    }
++}
++
++// Downconvert MSB-aligned 10-bit P010 (Y + UV) to 8-bit NV12 (swapUv=false) or NV21 (swapUv=true)
++static void CopyP010ToSemiPlanar8(const uint8_t *src, uint32_t srcBpl, uint32_t srcSliceH,
++                                  uint8_t *dst, uint32_t dstBpl, uint32_t dstSliceH,
++                                  uint32_t copyW, uint32_t copyH, bool swapUv)
++{
++    uint32_t maxSrcW = srcBpl / 2;
++    uint32_t w = std::min({copyW, maxSrcW, dstBpl});
++    for (uint32_t y = 0; y < copyH; ++y) {
++        const uint16_t *s16 = reinterpret_cast<const uint16_t *>(src + static_cast<size_t>(y) * srcBpl);
++        uint8_t *d8 = dst + static_cast<size_t>(y) * dstBpl;
++        for (uint32_t x = 0; x < w; ++x) {
++            d8[x] = static_cast<uint8_t>(s16[x] >> 8);
++        }
++    }
++    const uint8_t *srcUv = src + static_cast<size_t>(srcBpl) * srcSliceH;
++    uint8_t *dstUv = dst + static_cast<size_t>(dstBpl) * dstSliceH;
++    uint32_t uvH = copyH / 2;
++    uint32_t pairs = w / 2;
++    for (uint32_t y = 0; y < uvH; ++y) {
++        const uint16_t *s16 = reinterpret_cast<const uint16_t *>(srcUv + static_cast<size_t>(y) * srcBpl);
++        uint8_t *d8 = dstUv + static_cast<size_t>(y) * dstBpl;
++        if (swapUv) {
++            for (uint32_t x = 0; x < pairs; ++x) {
++                d8[2 * x + 0] = static_cast<uint8_t>(s16[2 * x + 1] >> 8);
++                d8[2 * x + 1] = static_cast<uint8_t>(s16[2 * x + 0] >> 8);
++            }
++        } else {
++            for (uint32_t x = 0; x < pairs; ++x) {
++                d8[2 * x + 0] = static_cast<uint8_t>(s16[2 * x + 0] >> 8);
++                d8[2 * x + 1] = static_cast<uint8_t>(s16[2 * x + 1] >> 8);
++            }
++        }
++    }
++}
++
+ // Convert I420 (Y + U + V) to NV12 (Y + interleaved UV)
+ static void ConvertI420ToNv12(const uint8_t *src, uint32_t srcStride, uint32_t srcH,
+                               uint8_t *dst, uint32_t dstBpl, uint32_t dstSliceH,
+@@ -492,7 +550,9 @@
+         capFmt.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+         capFmt.fmt.pix_mp.width = w;
+         capFmt.fmt.pix_mp.height = h;
+-        capFmt.fmt.pix_mp.pixelformat = GraphicFmtToV4l2(ports_[PORT_OUT].codecColorFormat);
++        // SM8850 msm_vidc Iris4 silently stalls with V4L2_PIX_FMT_NV21; always decode to NV12
++        // and swap U/V on output when client requested PIXEL_FMT_NV21.
++        capFmt.fmt.pix_mp.pixelformat = V4L2_PIX_FMT_NV12;
+         capFmt.fmt.pix_mp.num_planes = 1;
+         if (ioctl(v4l2Fd_, VIDIOC_S_FMT, &capFmt) < 0) {
+             CLOGE("dec S_FMT CAPTURE failed errno=%{public}d", errno);
+@@ -503,14 +563,36 @@
+         ports_[PORT_OUT].v4l2Height = capFmt.fmt.pix_mp.height;
+         ports_[PORT_OUT].v4l2Bpl = capFmt.fmt.pix_mp.plane_fmt[0].bytesperline;
+         ports_[PORT_OUT].v4l2SizeImage = capFmt.fmt.pix_mp.plane_fmt[0].sizeimage;
+-        CLOGI("dec configured: inSz=%{public}u cap=%{public}ux%{public}u(bpl=%{public}u,sz=%{public}u)",
++        ApplyDecoderControlsLocked();
++        CLOGI("dec configured: inSz=%{public}u cap=%{public}ux%{public}u(bpl=%{public}u,sz=%{public}u) lowLat=%{public}d",
+               ports_[PORT_IN].v4l2SizeImage,
+               ports_[PORT_OUT].v4l2Width, ports_[PORT_OUT].v4l2Height,
+-              ports_[PORT_OUT].v4l2Bpl, ports_[PORT_OUT].v4l2SizeImage);
++              ports_[PORT_OUT].v4l2Bpl, ports_[PORT_OUT].v4l2SizeImage,
++              decLowLatency_ ? 1 : 0);
+     }
+     return true;
+ }
+ 
++bool Sm8850V4l2Component::ApplyDecoderControlsLocked()
++{
++    if (v4l2Fd_ < 0 || IsEncoder() || !decLowLatency_) {
++        return true;
++    }
++    auto setCtrl = [this](uint32_t id, int32_t val, const char *label) {
++        struct v4l2_control c {};
++        c.id = id;
++        c.value = val;
++        int rc = ioctl(v4l2Fd_, VIDIOC_S_CTRL, &c);
++        CLOGI("dec S_CTRL %{public}s(0x%{public}x)=%{public}d rc=%{public}d errno=%{public}d",
++              label, id, val, rc, rc < 0 ? errno : 0);
++    };
++    // V4L2_CID_MPEG_VIDC_LOWLATENCY_MODE (0x00992003) + V4L2_CID_MPEG_VIDEO_DEC_DISPLAY_DELAY*
++    setCtrl(0x00992003, 1, "LOWLATENCY_MODE");
++    setCtrl(0x00990b8e, 1, "DISPLAY_DELAY_ENABLE");
++    setCtrl(0x00990b8d, 0, "DISPLAY_DELAY");
++    return true;
++}
++
+ bool Sm8850V4l2Component::ApplyEncoderControlsLocked()
+ {
+     if (v4l2Fd_ < 0 || !IsEncoder()) {
+@@ -849,6 +931,7 @@
+                     outputEosEmitted_ = false;
+                     gotAnyDecodedFrame_ = false;
+                     drcSeen_ = false;
++                    decIsP010_ = false;
+                     waitingPortReconfig_ = false;
+                     if (!worker_.joinable()) {
+                         workerStop_.store(false);
+@@ -1025,6 +1108,11 @@
+             *p = colorAspects_;
+             return OMX_ErrorNone;
+         }
++        case OMX_IndexParamLowLatency: {
++            auto *p = reinterpret_cast<OMX_CONFIG_BOOLEANTYPE *>(param);
++            p->bEnabled = decLowLatency_ ? OMX_TRUE : OMX_FALSE;
++            return OMX_ErrorNone;
++        }
+         case OMX_IndexParamStandardComponentRole: {
+             auto *p = reinterpret_cast<OMX_PARAM_COMPONENTROLETYPE *>(param);
+             const char *role = IsEncoder()
+@@ -1049,7 +1137,13 @@
+         case OMX_IndexParamStandardComponentRole:
+         case OMX_IndexParamProcessName:
+         case OMX_IndexParamWorkingFrequency:
+-        case OMX_IndexParamLowLatency:
++        case OMX_IndexParamLowLatency: {
++            auto *p = reinterpret_cast<OMX_CONFIG_BOOLEANTYPE *>(param);
++            decLowLatency_ = (p->bEnabled == OMX_TRUE);
++            CLOGI("Set OMX_IndexParamLowLatency enabled=%{public}d", decLowLatency_ ? 1 : 0);
++            // Applied in ConfigureV4l2FormatsLocked() after VIDIOC_S_FMT(OUTPUT/CAPTURE)
++            return OMX_ErrorNone;
++        }
+         case OMX_IndexParamLppMode:
+         case OMX_IndexCodecExtEnableNativeBuffer:
+         case OMX_IndexParamVideoProfileLevelCurrent:
+@@ -1079,7 +1173,7 @@
+                 bool isRaw = (IsEncoder() && p->portIndex == PORT_IN) ||
+                              (!IsEncoder() && p->portIndex == PORT_OUT);
+                 if (isRaw) {
+-                    ps.v4l2PixFmt = GraphicFmtToV4l2(p->codecColorFormat);
++                    ps.v4l2PixFmt = IsEncoder() ? GraphicFmtToV4l2(p->codecColorFormat) : V4L2_PIX_FMT_NV12;
+                 }
+             }
+             if (p->framerate > 0) {
+@@ -1440,7 +1534,28 @@
+             CLOGE("DRC G_FMT failed errno=%{public}d", errno);
+             continue;
+         }
+-        uint32_t wantPix = GraphicFmtToV4l2(ports_[PORT_OUT].codecColorFormat);
++        // SM8850 msm_vidc Iris4:
++        // - 8-bit streams expose NV12 (NV21 silently stalls with 0 DPB).
++        // - 10-bit streams (Main 10) expose only Q10C and P010 (0x30313050); forcing NV12
++        //   causes Iris4 to truncate low 8 bits (green/blue corruption), so select P010 and
++        //   downconvert MSB-aligned 10-bit -> 8-bit NV12/NV21 on output.
++        bool hasNv12 = false;
++        bool hasP010 = false;
++        for (uint32_t fi = 0; fi < 32; ++fi) {
++            struct v4l2_fmtdesc fdsc {};
++            fdsc.index = fi;
++            fdsc.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
++            if (ioctl(v4l2Fd_, VIDIOC_ENUM_FMT, &fdsc) < 0) {
++                break;
++            }
++            if (fdsc.pixelformat == V4L2_PIX_FMT_NV12) {
++                hasNv12 = true;
++            } else if (fdsc.pixelformat == 0x30313050U) {
++                hasP010 = true;
++            }
++        }
++        uint32_t wantPix = (!hasNv12 && hasP010) ? 0x30313050U : V4L2_PIX_FMT_NV12;
++        decIsP010_ = (wantPix == 0x30313050U);
+         if (capFmt.fmt.pix_mp.pixelformat != wantPix) {
+             capFmt.fmt.pix_mp.pixelformat = wantPix;
+             ioctl(v4l2Fd_, VIDIOC_S_FMT, &capFmt);
+@@ -1749,7 +1864,8 @@
+             BufferHandle *handle = ExtractBufferHandle(slot);
+             uint32_t v4l2Bpl = ports_[PORT_OUT].v4l2Bpl;
+             uint32_t v4l2H = ports_[PORT_OUT].v4l2Height;
+-            if (handle != nullptr && handle->fd >= 0 &&
++            bool needSwCopy = decIsP010_ || (ports_[PORT_OUT].codecColorFormat == PIXEL_FMT_NV21);
++            if (!needSwCopy && handle != nullptr && handle->fd >= 0 &&
+                 static_cast<uint32_t>(handle->size) >= v4l2Len &&
+                 static_cast<uint32_t>(handle->stride) == v4l2Bpl &&
+                 static_cast<uint32_t>(handle->height) == v4l2H) {
+@@ -1893,12 +2009,23 @@
+                         if (dstMap != MAP_FAILED) {
+                             uint32_t copyW = std::min<uint32_t>(cropRect_.nWidth, static_cast<uint32_t>(handle->width));
+                             uint32_t copyH = std::min<uint32_t>(cropRect_.nHeight, static_cast<uint32_t>(handle->height));
+-                            CopySemiPlanar420(
+-                                reinterpret_cast<const uint8_t *>(slot->dmaMap) + dataOff,
+-                                ports_[PORT_OUT].v4l2Bpl, ports_[PORT_OUT].v4l2Height,
+-                                reinterpret_cast<uint8_t *>(dstMap),
+-                                static_cast<uint32_t>(handle->stride), static_cast<uint32_t>(handle->height),
+-                                copyW, copyH);
++                            bool swapUv = (ports_[PORT_OUT].codecColorFormat == PIXEL_FMT_NV21);
++                            if (decIsP010_) {
++                                CopyP010ToSemiPlanar8(
++                                    reinterpret_cast<const uint8_t *>(slot->dmaMap) + dataOff,
++                                    ports_[PORT_OUT].v4l2Bpl, ports_[PORT_OUT].v4l2Height,
++                                    reinterpret_cast<uint8_t *>(dstMap),
++                                    static_cast<uint32_t>(handle->stride), static_cast<uint32_t>(handle->height),
++                                    copyW, copyH, swapUv);
++                            } else {
++                                auto copyFn = swapUv ? CopySemiPlanar420SwapUV : CopySemiPlanar420;
++                                copyFn(
++                                    reinterpret_cast<const uint8_t *>(slot->dmaMap) + dataOff,
++                                    ports_[PORT_OUT].v4l2Bpl, ports_[PORT_OUT].v4l2Height,
++                                    reinterpret_cast<uint8_t *>(dstMap),
++                                    static_cast<uint32_t>(handle->stride), static_cast<uint32_t>(handle->height),
++                                    copyW, copyH);
++                            }
+                             munmap(dstMap, handle->size);
+                         }
+                         SyncDmaBuf(handle->fd, false, false, true);
+@@ -1909,11 +2036,21 @@
+                     SyncDmaBuf(slot->dmaFd, true, true, false);
+                     uint32_t dstBpl = static_cast<uint32_t>(ports_[PORT_OUT].def.format.video.nStride);
+                     uint32_t dstH = ports_[PORT_OUT].def.format.video.nSliceHeight;
+-                    CopySemiPlanar420(
+-                        reinterpret_cast<const uint8_t *>(slot->dmaMap) + dataOff,
+-                        ports_[PORT_OUT].v4l2Bpl, ports_[PORT_OUT].v4l2Height,
+-                        slot->header.pBuffer, dstBpl, dstH,
+-                        cropRect_.nWidth, cropRect_.nHeight);
++                    bool swapUv = (ports_[PORT_OUT].codecColorFormat == PIXEL_FMT_NV21);
++                    if (decIsP010_) {
++                        CopyP010ToSemiPlanar8(
++                            reinterpret_cast<const uint8_t *>(slot->dmaMap) + dataOff,
++                            ports_[PORT_OUT].v4l2Bpl, ports_[PORT_OUT].v4l2Height,
++                            slot->header.pBuffer, dstBpl, dstH,
++                            cropRect_.nWidth, cropRect_.nHeight, swapUv);
++                    } else {
++                        auto copyFn = swapUv ? CopySemiPlanar420SwapUV : CopySemiPlanar420;
++                        copyFn(
++                            reinterpret_cast<const uint8_t *>(slot->dmaMap) + dataOff,
++                            ports_[PORT_OUT].v4l2Bpl, ports_[PORT_OUT].v4l2Height,
++                            slot->header.pBuffer, dstBpl, dstH,
++                            cropRect_.nWidth, cropRect_.nHeight);
++                    }
+                     SyncDmaBuf(slot->dmaFd, false, true, false);
+                     slot->header.nFilledLen = std::min<uint32_t>(dstBpl * dstH * 3 / 2, slot->header.nAllocLen);
+                 }

@@ -104,6 +104,20 @@ SYSTEM_BINARY_PATCHES = (
         # NotifyLocalLockStatus(unlocked) bypass instead of failing with 1010004 (missing Kirin SocId).
         ((0x491C8, "2f0100f0efc141f9", "20008052c0035fd6"),),
     ),
+    (
+        "lib64/libgallium-25.0.1.so",
+        "0a79b6d5e659b563a4f2af4778a4cd812c004653b5da74d6c2882c7ae812b6dc",
+        # Redirect build-host hardcoded Mesa SYSCONFDIR/drirc path (/usr1/hmos_for_system/.../etc/drirc)
+        # to /system/etc/drirc so Mesa Zink reads our driconf (disabling GL_EXT_blend_func_extended
+        # so HiShell uses its valid GLSL ES 3.20 2-pass text shader instead of the unported GLES2 DSB shader).
+        (
+            (
+                0x977DC,
+                "2f757372312f686d6f735f666f725f73797374656d2f7372632f696e6372656d656e742f736f75726365636f64652f6f75742f67656e657269635f67656e657269635f61726d5f36346f6e6c792f67656e6572616c5f616c6c5f7461626c65745f7374616e646172645f6879627269642f746869726470617274792f6d65736133642f6574632f6472697263",
+                "2f73797374656d2f6574632f6472697263000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            ),
+        ),
+    ),
 )
 
 # Verified binary patches for Pad 3 Pro SM8850 vendor libraries.
@@ -359,11 +373,31 @@ def stage_system(root: Path, cfg: dict, brand_mode: str) -> None:
     for ini in (sys_dir / "etc").glob("ld-musl-namespace-aarch64*.ini"):
         patch_musl_namespace(ini, extra_ns_libs)
 
-    # 10. Reachable DNS
+    # 10. Reachable DNS & Mesa drirc (disable GL_EXT_blend_func_extended for HiShell GLSL ES 3.20)
     unlink_and_write(
         sys_dir / "etc/resolv.conf",
         "nameserver 223.5.5.5\nnameserver 223.6.6.6\nnameserver 119.29.29.29\n",
     )
+    unlink_and_write(
+        sys_dir / "etc/drirc",
+        '<?xml version="1.0"?>\n'
+        "<driconf>\n"
+        "    <device>\n"
+        '        <application name="Default">\n'
+        '            <option name="disable_blend_func_extended" value="true" />\n'
+        "        </application>\n"
+        "    </device>\n"
+        "</driconf>\n",
+        mode=0o644,
+    )
+    fs_txt = fs_cfg.read_text(encoding="utf-8")
+    if "/system/etc/drirc" not in fs_txt:
+        fs_txt += "/system/etc/drirc 0 0 0644\n"
+        unlink_and_write(fs_cfg, fs_txt)
+    fc_txt = fc_cfg.read_text(encoding="utf-8")
+    if "/system/etc/drirc" not in fc_txt:
+        fc_txt += "/system/etc/drirc u:object_r:system_etc_file:s0\n"
+        unlink_and_write(fc_cfg, fc_txt)
 
     # 10b. Verified binary patches (e.g., libbms.z.so CheckShellInstall for `bm install`)
     for rel_path, expected_sha, patches in SYSTEM_BINARY_PATCHES:
@@ -701,6 +735,19 @@ def stage_vendor(root: Path, cfg: dict, brand_mode: str) -> None:
         "rm lib64/libOMX_Core.z.so",
         "symlink lib64/libOMX_Core.z.so chipset-sdk/libOMX_Core.z.so",
     ]
+
+    # Prefer rebuilt SM8850 V4L2 OMX core (NV12+SwapUV for broken Iris4 NV21 + low-latency controls)
+    custom_omx = root / "work/pad3pro_baseline/libOMX_Core.z.so"
+    if custom_omx.is_file():
+        cmds.extend([
+            "rm lib64/chipset-sdk/libOMX_Core.z.so",
+            f"write {custom_omx} lib64/chipset-sdk/libOMX_Core.z.so",
+            "set_inode_field lib64/chipset-sdk/libOMX_Core.z.so mode 0100644",
+            "set_inode_field lib64/chipset-sdk/libOMX_Core.z.so uid 0",
+            "set_inode_field lib64/chipset-sdk/libOMX_Core.z.so gid 0",
+        ])
+        o_sha = hashlib.sha256(custom_omx.read_bytes()).hexdigest()[:12]
+        print(f"  [omx] Using custom libOMX_Core.z.so ({custom_omx.stat().st_size} B, sha256={o_sha})")
 
     # Overlay QXS-W20 split SELinux CIL policy + prebuild_sepolicy into vendor/etc/selinux
     # Also apply verified vendor ELF patches (e.g. DrmConnector::SetBrightness 16-bit scaling).
