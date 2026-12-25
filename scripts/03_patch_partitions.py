@@ -291,18 +291,66 @@ def stage_system(root: Path, cfg: dict, brand_mode: str) -> None:
         )
         unlink_and_write(hdcd_cfg_p, txt)
 
-    # 5. Disable Kirin-only TEE/HDI daemons (teecd/tlogcat/key_enable + msdp which
-    #    spin-loops on absent Kirin HDIs; keep display_engine_service enabled so
-    #    powermgr/aps_manager do not spam NF SA:65962).
+    # 5. Disable Kirin-only TEE/HDI & NearLink daemons (teecd/tlogcat/key_enable/nearlink_service).
+    #    Keep display_engine_service enabled so powermgr/aps_manager do not spam NF SA:65962.
+    #    Keep msdp_musl.cfg enabled with msdp.json trimmed to SA 2902 (devicestatus / DragManager)
+    #    so desktop icon drag-and-drop works without loading Kirin-HDI-dependent SAs (2901/2907/etc.).
     for disable_cfg in (
         "teecd.cfg",
         "tlogcat.cfg",
         "key_enable.cfg",
-        "msdp_musl.cfg",
+        "nearlink_service.cfg",
     ):
         p = sys_dir / "etc/init" / disable_cfg
         if p.is_file():
             unlink_and_write(p, "{\n    \"jobs\" : [],\n    \"services\" : []\n}\n")
+
+    # 5a. Trim msdp.json to SA 2902 (libdevicestatus_service.z.so) only (DragManager / InteractionManager)
+    msdp_prof = sys_dir / "profile/msdp.json"
+    if msdp_prof.is_file():
+        unlink_and_write(
+            msdp_prof,
+            json.dumps(
+                {
+                    "process": "msdp",
+                    "systemability": [
+                        {
+                            "name": 2902,
+                            "libpath": "libdevicestatus_service.z.so",
+                            "run-on-create": True,
+                            "distributed": False,
+                            "dump_level": 1,
+                            "min_hdi_proxy_version": [],
+                        }
+                    ],
+                },
+                indent=4,
+            ) + "\n",
+        )
+
+    # 5a2. Disable Huawei Kirin-only NearLink (星闪) so nearlink_service stops crash-looping
+    #      every 10s (which woke 9 system daemons and disrupted FcmSwitch/Bluetooth).
+    patch_para_file(sys_dir / "etc/param/nearlink.para", {
+        "persist.nearlink.switch_enable": "0",
+    })
+    patch_para_file(sys_dir / "etc/param/fusion_connectivity_ext.para", {
+        "persist.fusionconnectivity.airplane_enable_nearlink": "0",
+    })
+    patch_para_file(sys_dir / "etc/param/syscap.para", {
+        "const.SystemCapability.Communication.NearLink.Base": "false",
+        "const.SystemCapability.Communication.NearLink.Core": "false",
+    })
+
+    # 5a3. Point tablet variant battery_config.json charger.type.path to pad3pro_chg_type's node
+    #      instead of nonexistent Kirin /sys/class/hw_power/power_ui/icon_type.
+    var_bat_cfg = sys_dir / "variant/tablet/base/etc/battery/battery_config.json"
+    if var_bat_cfg.is_file():
+        btxt = var_bat_cfg.read_text(encoding="utf-8")
+        btxt = btxt.replace(
+            "/sys/class/hw_power/power_ui/icon_type",
+            "/data/service/el0/battery/charger_type",
+        )
+        unlink_and_write(var_bat_cfg, btxt)
 
     # 5b. Resolve QXS-W20/all/cn directly in baselayer.cfg because libhmos_cust_init.z.so
     #     evaluates it before ohos.para is loaded (activates /system/variant/tablet/{base,china},
@@ -494,6 +542,15 @@ def stage_sys_prod(root: Path, cfg: dict, brand_mode: str, strip_ai_model: bool)
         "const.desktop.is_support_scale_with_dpi": "true",
         "const.product.devicetype": "tablet",
         "const.bms.supportAppTypes": "default,tablet,phone,2in1",
+        # Disable Kirin-only NearLink & Huawei Wi-Fi vendor ioctls (prevents crash-loops & ENOTSUPP spam)
+        "const.nearlink.enable": "false",
+        "const.nearlink.support.exact_find": "false",
+        "const.nearlink.support.full_scenario_range": "false",
+        "const.wifi.hw_nearlink_tribandsupport": "false",
+        "const.wifi.hw_multilink_enable": "false",
+        "const.wifi.hw_fastsleeplevel": "0",
+        "const.wifi.hw_mss_enable": "false",
+        "const.wifi.hw_witas_enable": "0",
     }
     if brand_mode == "oneplus":
         base_updates.update({
@@ -529,6 +586,17 @@ def stage_sys_prod(root: Path, cfg: dict, brand_mode: str, strip_ai_model: bool)
         para_targets.append(f"variant/hw_oem/{oem_model}/etc/param/hw_defaults.para")
     for para_rel in para_targets:
         patch_para_file(sp_dir / para_rel, base_updates)
+
+    # Point sys_prod battery_config.json charger.type.path to pad3pro_chg_type's node
+    # so BatteryService reports ChargeType (WIRED_NORMAL/QUICK/SUPER_QUICK) and SceneBoard switches icons.
+    sp_bat_cfg = sp_dir / "etc/battery/battery_config.json"
+    if sp_bat_cfg.is_file():
+        btxt = sp_bat_cfg.read_text(encoding="utf-8")
+        btxt = btxt.replace(
+            "/sys/class/hw_power/power_ui/icon_type",
+            "/data/service/el0/battery/charger_type",
+        )
+        unlink_and_write(sp_bat_cfg, btxt)
 
     # Replace HGM (144Hz IPS LCD non-LTPO) & display_manager_config (3392x2400 dpi=320)
     unlink_and_copy(
@@ -652,25 +720,31 @@ def stage_vendor(root: Path, cfg: dict, brand_mode: str) -> None:
             "const.build.product=QXS\n"
             "const.product.model=QXS-W20\n"
         )
-    # Compile fast-negative TEE responder (tee_unavailable) statically for aarch64-linux-musl
+    # Compile fast-negative TEE responder (tee_unavailable) & WoWLAN daemon (pad3pro_wowlan)
+    zig = shutil.which("zig")
+    musl_gcc = shutil.which("aarch64-linux-musl-gcc")
+
+    def build_static_aarch64(src_path: Path, out_path: Path, werror: bool = True) -> None:
+        flags = ["-Os", "-static", "-s", "-Wall", "-Wextra"]
+        if werror:
+            flags.append("-Werror")
+        if zig:
+            subprocess.check_call([zig, "cc", "-target", "aarch64-linux-musl", *flags, "-o", str(out_path), str(src_path)])
+        elif musl_gcc:
+            subprocess.check_call([musl_gcc, *flags, "-o", str(out_path), str(src_path)])
+        else:
+            raise RuntimeError(f"Need zig or aarch64-linux-musl-gcc to build {src_path.name}")
+        print(f"  [build] {out_path.name} ({out_path.stat().st_size} B)")
+
     tee_bin = dst_dir / "tee_unavailable"
     tee_src = root / "src/tee_unavailable.c"
     if tee_src.is_file():
-        zig = shutil.which("zig")
-        musl_gcc = shutil.which("aarch64-linux-musl-gcc")
-        if zig:
-            subprocess.check_call([
-                zig, "cc", "-target", "aarch64-linux-musl", "-Os", "-static", "-s",
-                "-Wall", "-Wextra", "-Werror", "-o", str(tee_bin), str(tee_src),
-            ])
-        elif musl_gcc:
-            subprocess.check_call([
-                musl_gcc, "-Os", "-static", "-s", "-Wall", "-Wextra", "-Werror",
-                "-o", str(tee_bin), str(tee_src),
-            ])
-        else:
-            raise RuntimeError("Need zig or aarch64-linux-musl-gcc to build tee_unavailable")
-        print(f"  [build] tee_unavailable ({tee_bin.stat().st_size} B)")
+        build_static_aarch64(tee_src, tee_bin, werror=True)
+
+    wowlan_bin = dst_dir / "pad3pro_wowlan"
+    wowlan_src = root / "src/pad3pro_wowlan.c"
+    if wowlan_src.is_file():
+        build_static_aarch64(wowlan_src, wowlan_bin, werror=False)
 
     # Deterministic 64-hex UDID derived from Pad 3 Pro serial
     udid = hashlib.sha256(f"pad3pro:{tgt['serial']}".encode()).hexdigest().upper()
@@ -712,9 +786,20 @@ def stage_vendor(root: Path, cfg: dict, brand_mode: str) -> None:
         "set_inode_field bin/tee_unavailable mode 0100755",
         "set_inode_field bin/tee_unavailable uid 0",
         "set_inode_field bin/tee_unavailable gid 2000",
+        "rm bin/pad3pro_wowlan",
+        f"write {wowlan_bin} bin/pad3pro_wowlan",
+        "set_inode_field bin/pad3pro_wowlan mode 0100755",
+        "set_inode_field bin/pad3pro_wowlan uid 0",
+        "set_inode_field bin/pad3pro_wowlan gid 2000",
         "rm etc/param/product_pad3pro.para",
         f"write {prod_para} etc/param/product_pad3pro.para",
         "set_inode_field etc/param/product_pad3pro.para mode 0100644",
+        # Battery split config exposing charge_scene.charger_type -> /data/service/el0/battery/charger_type
+        # so SceneBoard BatteryModel::getBatteryConfig("charger_type") gets fast-charge state.
+        "mkdir etc/battery",
+        "rm etc/battery/battery_config.json",
+        f"write {root / 'overlays/vendor/battery_config.json'} etc/battery/battery_config.json",
+        "set_inode_field etc/battery/battery_config.json mode 0100644",
         # Also place pure-SW HUKS core engine in /vendor/lib64/passthrough/ (matches Hm2Cix)
         "rm lib64/passthrough/libhuks_engine_core_standard.z.so",
         f"write {huks_engine_src} lib64/passthrough/libhuks_engine_core_standard.z.so",
@@ -760,11 +845,36 @@ def stage_vendor(root: Path, cfg: dict, brand_mode: str) -> None:
         o_sha = hashlib.sha256(custom_omx.read_bytes()).hexdigest()[:12]
         print(f"  [omx] Using custom libOMX_Core.z.so ({custom_omx.stat().st_size} B, sha256={o_sha})")
 
+    # Prefer rebuilt SM8850 vendor HAL libraries from overlays/vendor/lib64/ (includes
+    # ac7a4d8 S3 CRTC ACTIVE=0/1 + 16-bit backlight + DP hotplug unlock, ADSP SEE NO_WAKEUP,
+    # and resilient Brahma BT HCI reconnect).
+    overlaid_vendor_libs: set[str] = set()
+    vendor_lib_overlays = (
+        ("overlays/vendor/lib64/libdisplay_composer_vendor.z.so", "lib64/libdisplay_composer_vendor.z.so"),
+        ("overlays/vendor/lib64/libsm8850_sensor_vdi_impl.z.so", "lib64/libsm8850_sensor_vdi_impl.z.so"),
+        ("overlays/vendor/lib64/libbt_vendor.z.so", "lib64/chipset-sdk/libbt_vendor.z.so"),
+    )
+    for src_rel, dst_rel in vendor_lib_overlays:
+        src_p = root / src_rel
+        if src_p.is_file():
+            cmds.extend([
+                f"rm {dst_rel}",
+                f"write {src_p} {dst_rel}",
+                f"set_inode_field {dst_rel} mode 0100644",
+                f"set_inode_field {dst_rel} uid 0",
+                f"set_inode_field {dst_rel} gid 0",
+            ])
+            overlaid_vendor_libs.add(dst_rel)
+            sha = hashlib.sha256(src_p.read_bytes()).hexdigest()[:12]
+            print(f"  [vendor-overlay] {dst_rel} ({src_p.stat().st_size} B, sha256={sha})")
+
     # Overlay QXS-W20 split SELinux CIL policy + prebuild_sepolicy into vendor/etc/selinux
-    # Also apply verified vendor ELF patches (e.g. DrmConnector::SetBrightness 16-bit scaling).
+    # Also apply verified vendor ELF patches for any target not replaced by a rebuilt overlay.
     tmp_vpatch = dst_dir / "tmp_vpatch"
     tmp_vpatch.mkdir(exist_ok=True)
     for rel_path, expected_sha, patches in VENDOR_BINARY_PATCHES:
+        if rel_path in overlaid_vendor_libs:
+            continue
         out_f = tmp_vpatch / Path(rel_path).name
         subprocess.run(
             ["debugfs", "-R", f"dump {rel_path} {out_f}", str(dst_img)],
