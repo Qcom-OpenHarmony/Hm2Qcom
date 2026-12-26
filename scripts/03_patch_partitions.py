@@ -503,50 +503,43 @@ def stage_system(root: Path, cfg: dict, brand_mode: str) -> None:
                 os.chmod(p, st.st_mode | 0o400)
                 print(f"  [fix-mode] Made staged copy readable: {p.relative_to(sys_root)}")
 
-    # 10d. Gunyah pVM virtualization stack (StratoVirt Gunyah + EDK2 Gunyah UEFI + OETool ISO + vm_manager caps)
+    # 10d. Gunyah pVM virtualization stack (StratoVirt Gunyah + EDK2 Gunyah UEFI + OETool ISO symlink + vm_manager caps)
     gunyah_overlays = (
         (
             "overlays/system/bin/virt_service/vm_engine/stratovirt/stratovirt",
             "bin/virt_service/vm_engine/stratovirt/stratovirt",
             0o755,
-            None,
-            None,
         ),
         (
             "overlays/system/opt/virt_service/virtualized_hwf/stratovirt-uefi",
             "opt/virt_service/virtualized_hwf/stratovirt-uefi",
             0o644,
-            None,
-            None,
-        ),
-        (
-            "overlays/system/opt/virt_service/virtualized_hwf/oetool_gunyah.iso",
-            "opt/virt_service/virtualized_hwf/oetool_gunyah.iso",
-            0o644,
-            "/system/opt/virt_service/virtualized_hwf/oetool_gunyah.iso 7700 7700 0644\n",
-            "/system/opt/virt_service/virtualized_hwf/oetool_gunyah\\.iso u:object_r:ohsw_opt_file:s0\n",
         ),
     )
-    fs_txt = fs_cfg.read_text(encoding="utf-8")
-    fc_txt = fc_cfg.read_text(encoding="utf-8")
-    fs_changed = False
-    fc_changed = False
-    for src_rel, dst_rel, mode, fs_line, fc_line in gunyah_overlays:
+    for src_rel, dst_rel, mode in gunyah_overlays:
         src_p = root / src_rel
         if src_p.is_file():
             dst_p = sys_dir / dst_rel
             unlink_and_copy(src_p, dst_p, mode=mode)
             print(f"  [gunyah] Installed /system/{dst_rel} ({src_p.stat().st_size} B)")
-            if fs_line and f"/system/{dst_rel} " not in fs_txt:
-                fs_txt += fs_line
-                fs_changed = True
-            if fc_line and f"/system/{dst_rel.replace('.', chr(92) + '.')}" not in fc_txt:
-                fc_txt += fc_line
-                fc_changed = True
-    if fs_changed:
-        unlink_and_write(fs_cfg, fs_txt)
-    if fc_changed:
-        unlink_and_write(fc_cfg, fc_txt)
+
+    # Symlink oetool_gunyah.iso -> /sys_prod/opt/virt_service/oetool_gunyah.iso so system.img
+    # stays within its preserved HVB image length while stratovirt opens the canonical /system path.
+    oetool_src = root / "overlays/system/opt/virt_service/virtualized_hwf/oetool_gunyah.iso"
+    if oetool_src.is_file():
+        dst_link = sys_dir / "opt/virt_service/virtualized_hwf/oetool_gunyah.iso"
+        if dst_link.exists() or dst_link.is_symlink():
+            dst_link.unlink()
+        os.symlink("/sys_prod/opt/virt_service/oetool_gunyah.iso", dst_link)
+        print("  [gunyah] Symlinked /system/opt/virt_service/virtualized_hwf/oetool_gunyah.iso -> /sys_prod/opt/virt_service/oetool_gunyah.iso")
+        fs_txt = fs_cfg.read_text(encoding="utf-8")
+        fc_txt = fc_cfg.read_text(encoding="utf-8")
+        if "/system/opt/virt_service/virtualized_hwf/oetool_gunyah.iso " not in fs_txt:
+            fs_txt += "/system/opt/virt_service/virtualized_hwf/oetool_gunyah.iso 0 0 0777\n"
+            unlink_and_write(fs_cfg, fs_txt)
+        if "/system/opt/virt_service/virtualized_hwf/oetool_gunyah\\.iso" not in fc_txt:
+            fc_txt += "/system/opt/virt_service/virtualized_hwf/oetool_gunyah\\.iso u:object_r:ohsw_opt_file:s0\n"
+            unlink_and_write(fc_cfg, fc_txt)
 
     vm_mgr_cfg = sys_dir / "etc/init/vm_manager.cfg"
     if vm_mgr_cfg.is_file():
@@ -668,6 +661,13 @@ def stage_sys_prod(root: Path, cfg: dict, brand_mode: str, strip_ai_model: bool)
         mode=0o644,
     )
 
+    # Install Gunyah clean-install OETool ISO into /sys_prod/opt/virt_service/oetool_gunyah.iso
+    oetool_src = root / "overlays/system/opt/virt_service/virtualized_hwf/oetool_gunyah.iso"
+    if oetool_src.is_file():
+        dst_iso = sp_dir / "opt/virt_service/oetool_gunyah.iso"
+        unlink_and_copy(oetool_src, dst_iso, mode=0o644)
+        print(f"  [gunyah] Installed /sys_prod/opt/virt_service/oetool_gunyah.iso ({oetool_src.stat().st_size} B)")
+
     # Prepare file_contexts with /sys_prod prefix for mkfs.erofs --mount-point=/sys_prod
     raw_fc = dst_ws / "config/sys_prod_file_contexts"
     prefixed_fc = dst_ws / "config/sys_prod_erofs_file_contexts"
@@ -691,6 +691,7 @@ def stage_sys_prod(root: Path, cfg: dict, brand_mode: str, strip_ai_model: bool)
         if oem_model != "QXS-W20" and "/hw_oem/QXS-W20" in full_p:
             oem_extra_fc.append(f"{full_p.replace('/hw_oem/QXS-W20', f'/hw_oem/{re.escape(oem_model)}')} {ctx}")
     fc_lines.extend(oem_extra_fc)
+    fc_lines.append("/sys_prod/opt/virt_service(/.*)? u:object_r:ohsw_opt_file:s0")
     unlink_and_write(prefixed_fc, "\n".join(fc_lines) + "\n")
     print("  [OK] sys_prod staged & patched")
 
