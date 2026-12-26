@@ -8,6 +8,7 @@ logs/
 tmp/
 
 *.zip
+*.iso
 *.bin
 *.APP
 *.img

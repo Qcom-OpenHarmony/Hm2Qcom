@@ -503,6 +503,64 @@ def stage_system(root: Path, cfg: dict, brand_mode: str) -> None:
                 os.chmod(p, st.st_mode | 0o400)
                 print(f"  [fix-mode] Made staged copy readable: {p.relative_to(sys_root)}")
 
+    # 10d. Gunyah pVM virtualization stack (StratoVirt Gunyah + EDK2 Gunyah UEFI + OETool ISO + vm_manager caps)
+    gunyah_overlays = (
+        (
+            "overlays/system/bin/virt_service/vm_engine/stratovirt/stratovirt",
+            "bin/virt_service/vm_engine/stratovirt/stratovirt",
+            0o755,
+            None,
+            None,
+        ),
+        (
+            "overlays/system/opt/virt_service/virtualized_hwf/stratovirt-uefi",
+            "opt/virt_service/virtualized_hwf/stratovirt-uefi",
+            0o644,
+            None,
+            None,
+        ),
+        (
+            "overlays/system/opt/virt_service/virtualized_hwf/oetool_gunyah.iso",
+            "opt/virt_service/virtualized_hwf/oetool_gunyah.iso",
+            0o644,
+            "/system/opt/virt_service/virtualized_hwf/oetool_gunyah.iso 7700 7700 0644\n",
+            "/system/opt/virt_service/virtualized_hwf/oetool_gunyah\\.iso u:object_r:ohsw_opt_file:s0\n",
+        ),
+    )
+    fs_txt = fs_cfg.read_text(encoding="utf-8")
+    fc_txt = fc_cfg.read_text(encoding="utf-8")
+    fs_changed = False
+    fc_changed = False
+    for src_rel, dst_rel, mode, fs_line, fc_line in gunyah_overlays:
+        src_p = root / src_rel
+        if src_p.is_file():
+            dst_p = sys_dir / dst_rel
+            unlink_and_copy(src_p, dst_p, mode=mode)
+            print(f"  [gunyah] Installed /system/{dst_rel} ({src_p.stat().st_size} B)")
+            if fs_line and f"/system/{dst_rel} " not in fs_txt:
+                fs_txt += fs_line
+                fs_changed = True
+            if fc_line and f"/system/{dst_rel.replace('.', chr(92) + '.')}" not in fc_txt:
+                fc_txt += fc_line
+                fc_changed = True
+    if fs_changed:
+        unlink_and_write(fs_cfg, fs_txt)
+    if fc_changed:
+        unlink_and_write(fc_cfg, fc_txt)
+
+    vm_mgr_cfg = sys_dir / "etc/init/vm_manager.cfg"
+    if vm_mgr_cfg.is_file():
+        vdata = json.loads(vm_mgr_cfg.read_text(encoding="utf-8"))
+        for svc in vdata.get("services", []):
+            if svc.get("name") == "vm_manager":
+                caps = list(svc.get("caps", []))
+                for cap in ("CAP_NET_ADMIN", "CAP_SYS_RESOURCE", "CAP_IPC_LOCK"):
+                    if cap not in caps:
+                        caps.append(cap)
+                svc["caps"] = caps
+        unlink_and_write(vm_mgr_cfg, json.dumps(vdata, indent=4, ensure_ascii=False) + "\n")
+        print("  [gunyah] Patched /system/etc/init/vm_manager.cfg with Gunyah/TAP caps")
+
     # 11. Rewrite system_fs_options paths to absolute staging paths for haucet erofs repack
     opts_p = dst_ws / "config/system_fs_options"
     if opts_p.is_file():
