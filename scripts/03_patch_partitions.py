@@ -118,6 +118,21 @@ SYSTEM_BINARY_PATCHES = (
             ),
         ),
     ),
+    (
+        "lib64/libEGL_mesa.so",
+        "86246004af2a911150ab9a3a45486c56a03a287ce4d82aca3180187115ec8d85",
+        # (1) Replace skipped BGRA_8888 visual entry[3] ({20, 54}) with RGBA_1010102 ({34, 112})
+        #     so 10-bit wide-gamut GLES apps (e.g. HiNote PenKit InfiniteEngine) succeed via Zink + Turnip.
+        # (2) Redirect hardcoded /usr1/.../etc/drirc path -> /system/etc/drirc.
+        (
+            (0x144B0, "1400000036000000", "2200000070000000"),
+            (
+                0xEF76,
+                "2f757372312f686d6f735f666f725f73797374656d2f7372632f696e6372656d656e742f736f75726365636f64652f6f75742f67656e657269635f67656e657269635f61726d5f36346f6e6c792f67656e6572616c5f616c6c5f7461626c65745f7374616e646172645f6879627269642f746869726470617274792f6d65736133642f6574632f6472697263",
+                "2f73797374656d2f6574632f6472697263000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            ),
+        ),
+    ),
 )
 
 # Verified binary patches for Pad 3 Pro SM8850 vendor libraries.
@@ -385,6 +400,7 @@ def stage_system(root: Path, cfg: dict, brand_mode: str) -> None:
         "    <device>\n"
         '        <application name="Default">\n'
         '            <option name="disable_blend_func_extended" value="true" />\n'
+        '            <option name="allow_rgb10_configs" value="true" />\n'
         "        </application>\n"
         "    </device>\n"
         "</driconf>\n",
