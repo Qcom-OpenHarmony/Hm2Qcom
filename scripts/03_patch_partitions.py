@@ -777,6 +777,8 @@ def stage_vendor(root: Path, cfg: dict, brand_mode: str) -> None:
             "const.product.name=HUAWEI MatePad Edge\n"
             "const.build.product=QXS\n"
             "const.product.model=QXS-W20\n"
+            "const.software.model=QXS-W20\n"
+            "const.product.hardwareversion=SP1QXSM\n"
         )
     # Compile fast-negative TEE responder (tee_unavailable) & WoWLAN daemon (pad3pro_wowlan)
     zig = shutil.which("zig")
@@ -803,6 +805,11 @@ def stage_vendor(root: Path, cfg: dict, brand_mode: str) -> None:
     wowlan_src = root / "src/pad3pro_wowlan.c"
     if wowlan_src.is_file():
         build_static_aarch64(wowlan_src, wowlan_bin, werror=False)
+
+    tablet_sw_bin = dst_dir / "pad3pro_tablet_sw"
+    tablet_sw_src = root / "src/pad3pro_tablet_sw.c"
+    if tablet_sw_src.is_file():
+        build_static_aarch64(tablet_sw_src, tablet_sw_bin, werror=True)
 
     # Deterministic 64-hex UDID derived from Pad 3 Pro serial
     udid = hashlib.sha256(f"pad3pro:{tgt['serial']}".encode()).hexdigest().upper()
@@ -849,6 +856,11 @@ def stage_vendor(root: Path, cfg: dict, brand_mode: str) -> None:
         "set_inode_field bin/pad3pro_wowlan mode 0100755",
         "set_inode_field bin/pad3pro_wowlan uid 0",
         "set_inode_field bin/pad3pro_wowlan gid 2000",
+        "rm bin/pad3pro_tablet_sw",
+        f"write {tablet_sw_bin} bin/pad3pro_tablet_sw",
+        "set_inode_field bin/pad3pro_tablet_sw mode 0100755",
+        "set_inode_field bin/pad3pro_tablet_sw uid 0",
+        "set_inode_field bin/pad3pro_tablet_sw gid 2000",
         "rm etc/param/product_pad3pro.para",
         f"write {prod_para} etc/param/product_pad3pro.para",
         "set_inode_field etc/param/product_pad3pro.para mode 0100644",
@@ -1050,7 +1062,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Stage & patch HMOS 7.0.0.130 for OnePlus Pad 3 Pro")
     ap.add_argument("--root", required=True)
     ap.add_argument("--config", required=True)
-    ap.add_argument("--brand", choices=["oneplus", "huawei"], default="oneplus")
+    ap.add_argument("--brand", choices=["oneplus", "huawei"], default="huawei")
     ap.add_argument("--strip-ai-model", action="store_true", help="Optionally remove 4.6 GiB Kirin ai_model")
     ap.add_argument("--keep-preload", action="store_true", help="Keep 2.84 GiB preload 3rd-party APPs")
     args = ap.parse_args()

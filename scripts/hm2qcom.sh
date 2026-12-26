@@ -8,7 +8,7 @@ CONFIG_JSON="${ROOT_DIR}/config/qxs_w20_7.0.0.130.json"
 
 PAD3PRO_DIR="${PAD3PRO_DIR:-/mnt/c/temp/pad3pro_flash}"
 OUT_DIR="${ROOT_DIR}/out"
-BRAND="oneplus"
+BRAND="huawei"
 STRIP_AI_MODEL=0
 KEEP_PRELOAD=0
 SKIP_FETCH=0
@@ -24,7 +24,7 @@ Port Huawei QXS-W20 HarmonyOS 7.0.0.130 onto OnePlus Pad 3 Pro (Qualcomm SM8850)
 Options:
   --pad3pro-dir <DIR>   Pad 3 Pro OH7 baseline image dir (default: ${PAD3PRO_DIR})
   --out-dir <DIR>       Output directory for boot.img/init_boot.img/super.img (default: ${OUT_DIR})
-  --brand <MODE>        Device branding: oneplus (default) | huawei
+  --brand <MODE>        Device branding: huawei (default) | oneplus
   --strip-ai-model      Remove 4.6 GiB Kirin NPU ai_model from sys_prod (default: keep all sys_prod)
   --keep-preload        Keep 2.84 GiB preload 3rd-party APPs (default: empty preload stub)
   --skip-fetch          Skip download/SHA-256 verification step
