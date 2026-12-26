@@ -66,7 +66,7 @@ int main(void) {
     memset(ev, 0, sizeof(ev));
     ev[0].type = EV_SW;
     ev[0].code = SW_TABLET_MODE;
-    ev[0].value = 1;
+    ev[0].value = 0;  /* 0 = kickstand open (laptop/desktop mode), 1 = kickstand closed (tablet mode) */
     ev[1].type = EV_SYN;
     ev[1].code = SYN_REPORT;
     ev[1].value = 0;
