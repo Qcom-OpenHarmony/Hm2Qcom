@@ -1,0 +1,6 @@
+# Required mount points for OPD2404 early_init
+/dev/block/mapper/system     /usr       erofs   ro   wait,required
+/dev/block/mapper/vendor     /vendor    erofs   ro   wait,required
+/dev/block/mapper/sys_prod   /sys_prod  erofs   ro   wait,required
+/dev/block/mapper/chip_prod  /chip_prod erofs   ro   wait,required
+/dev/block/by-name/misc      /misc      none    none wait,required
