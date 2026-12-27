@@ -12,7 +12,8 @@ HAUCET="${HAUCET:-${WORKSPACE_ROOT}/haucet}"
 MKSUPER="${ROOT_DIR}/scripts/mksuper_sparse.py"
 STAGING="${ROOT_DIR}/staging"
 WORK="${ROOT_DIR}/work"
-SUPER_DEVICE_SIZE=16626221056
+WORK_SUBDIR="${WORK_SUBDIR:-pad3pro_baseline}"
+SUPER_DEVICE_SIZE="${SUPER_DEVICE_SIZE:-16626221056}"
 VERIFY_SHA="${VERIFY_SHA:-0}"
 
 mkdir -p "$OUT_DIR" "${STAGING}/imgs"
@@ -66,7 +67,7 @@ print(f"  Wrote {out_path} ({len(hdr)+len(rd)+pad} bytes, ramdisk={len(rd)} byte
 PY
 
 echo "=== [5/6] Copying boot.img and assembling super.img (Android LP v10.2) ==="
-BOOT_SRC="${WORK}/pad3pro_baseline/boot.img"
+BOOT_SRC="${WORK}/${WORK_SUBDIR}/boot.img"
 if [ ! -f "$BOOT_SRC" ] && [ -f "/mnt/c/temp/pad3pro_flash/boot.img" ]; then
     cp -f "/mnt/c/temp/pad3pro_flash/boot.img" "$BOOT_SRC"
 fi
@@ -75,13 +76,13 @@ cp -f "$BOOT_SRC" "${OUT_DIR}/boot.img"
 SYS_IMG="${STAGING}/imgs/system.img"
 VND_IMG="${STAGING}/vendor/vendor_hm.img"
 SP_IMG="${STAGING}/imgs/sys_prod.img"
-CP_IMG="${WORK}/pad3pro_baseline/chip_prod.img"
+CP_IMG="${WORK}/${WORK_SUBDIR}/chip_prod.img"
 CUST_IMG="${WORK}/qxs_base/images/cust.img"
 VER_IMG="${WORK}/cust_unpacked/images/version.img"
 PRE_IMG="${STAGING}/imgs/preload.img"
 PATCH_IMG="${WORK}/qxs_base/images/patch.img"
 ANCO_IMG="${WORK}/qxs_base/images/anco_hmos.img"
-DLKM_IMG="${WORK}/pad3pro_baseline/vendor_dlkm.img"
+DLKM_IMG="${WORK}/${WORK_SUBDIR}/vendor_dlkm.img"
 
 echo "--- Super partition image size budget ---"
 python3 - "$SUPER_DEVICE_SIZE" \

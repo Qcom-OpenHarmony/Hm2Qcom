@@ -1,0 +1,32 @@
+{
+  "id": "opd2404",
+  "name": "OnePlus Pad Pro",
+  "model": "OPD2404",
+  "soc": "Qualcomm SM8650 (Snapdragon 8 Gen 3)",
+  "gpu": "Adreno 750 (Mesa Turnip)",
+  "kernel": "Linux 6.1.141",
+  "display": "3000x2120 @ 144Hz",
+  "port_mode": "compat-shim",
+  "port_mode_description": "Standalone hand-crafted VDI / compatibility shim port over stock vendor",
+  "firmware_config": "devices/opd2404/config/opd2404_qxs_w20_7.0.0.130.json",
+  "builder_script": "devices/opd2404/scripts/build_hm7_parts.py",
+  "default_brand": "oneplus",
+  "overlays_dir": "devices/opd2404/overlays",
+  "src_dir": "devices/opd2404/src",
+  "target": {
+    "hardware": "opd2404",
+    "super_device_size": 15032385536,
+    "brand": "OnePlus",
+    "manufacturer": "OnePlus",
+    "name": "OnePlus Pad Pro",
+    "model": "OPD2404",
+    "processor": "Qualcomm Snapdragon 8 Gen 3",
+    "serial": "OPD2404"
+  },
+  "features": {
+    "mesa_rgb10": true,
+    "drirc_disable_blend_func_extended": true,
+    "hmdfs_local_view": true,
+    "usb_smart_otg": true
+  }
+}

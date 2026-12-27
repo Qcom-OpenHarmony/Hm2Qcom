@@ -12,7 +12,7 @@ DL_DIR="${ROOT_DIR}/downloads/QXS-W20_207.0.0.130"
 WORK_DIR="${ROOT_DIR}/work"
 BASE_IMGS="${WORK_DIR}/qxs_base/images"
 QXS_FS="${WORK_DIR}/qxs_fs"
-P3P_DIR="${WORK_DIR}/pad3pro_baseline"
+P3P_DIR="${WORK_DIR}/${WORK_SUBDIR:-pad3pro_baseline}"
 
 if [ ! -x "$HAUCET" ]; then
     echo "[ERROR] haucet binary not found at $HAUCET" >&2

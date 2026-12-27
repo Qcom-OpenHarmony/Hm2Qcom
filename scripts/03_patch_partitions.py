@@ -15,8 +15,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-# Verified binary patches for QXS-W20 207.0.0.130(SP12) system libraries.
-SYSTEM_BINARY_PATCHES = (
+from device_profile import DEFAULT_DEVICE_ID, load_device_profile, load_merged_config
+
+# Verified common binary patches for QXS-W20 207.0.0.130(SP12) system libraries.
+COMMON_SYSTEM_BINARY_PATCHES = (
     (
         "lib64/libbms.z.so",
         "925176f764cf32ca09f67c6cca2cbde0006c5b5da225ca131eedec8bc700898c",
@@ -118,56 +120,68 @@ SYSTEM_BINARY_PATCHES = (
             ),
         ),
     ),
-    (
-        "lib64/libskia_canvaskit.z.so",
-        "f046f4575e6f2f798a92c2412e85eead7f857c2e09cfbb20fd72a314a4656251",
-        # VA 0x6e30ac (FOFF 0x6e20ac) in GrVkCaps::applyDriverCorrectnessWorkarounds:
-        # NOP `and x8, x8, #0xffffffffffffff7f` for kQualcomm_VkVendor (0x5143) so
-        # fInputAttachmentSupport (bit 7) stays enabled on Mesa Turnip (matching Maleoon/Mali).
-        # Prevents falling back to Skia's dstCopy (vkCmdCopyImage) path whose bottom-left Y-flip
-        # sampled unwritten scratch memory in the bottom half of 1024x256, corrupting the
-        # DynamicBrightnessBlender clock date/lunar row on both lockscreen and home screen.
-        ((0x6E20AC, "08f97892", "1f2003d5"),),
-    ),
-    (
-        "lib64/libEGL_mesa.so",
-        "86246004af2a911150ab9a3a45486c56a03a287ce4d82aca3180187115ec8d85",
-        # (1) Replace skipped BGRA_8888 visual entry[3] ({20, 54}) with RGBA_1010102 ({34, 112})
-        #     so 10-bit wide-gamut GLES apps (e.g. HiNote PenKit InfiniteEngine) succeed via Zink + Turnip.
-        # (2) Redirect hardcoded /usr1/.../etc/drirc path -> /system/etc/drirc.
-        (
-            (0x144B0, "1400000036000000", "2200000070000000"),
-            (
-                0xEF76,
-                "2f757372312f686d6f735f666f725f73797374656d2f7372632f696e6372656d656e742f736f75726365636f64652f6f75742f67656e657269635f67656e657269635f61726d5f36346f6e6c792f67656e6572616c5f616c6c5f7461626c65745f7374616e646172645f6879627269642f746869726470617274792f6d65736133642f6574632f6472697263",
-                "2f73797374656d2f6574632f6472697263000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-            ),
-        ),
-    ),
 )
 
-# Verified binary patches for Pad 3 Pro SM8850 vendor libraries.
-VENDOR_BINARY_PATCHES = (
-    (
-        "lib64/libdisplay_composer_vendor.z.so",
-        "c823d686b3f41efc6dcb7353af003f2d8a46d6535d73fe713653090be02f3140",
+# Feature-gated QXS-W20 system binary patches, enabled per device in devices/<id>/device.json
+# or via --enable-feature / --disable-feature.
+FEATURE_SYSTEM_BINARY_PATCHES = {
+    "skia_input_attachment": (
         (
-            # VA 0x15c40 (FOFF 0x14c40) in DrmConnector::SetBrightness:
-            # Commercial HMOS passes 16-bit backlight levels (0..65535); replace min(level, maxBr)
-            # with `lsr w3, w20, #4; nop` to map 0..65535 -> 0..4095 exact while keeping 0..255 scaling.
-            (0x14C40, "1f01146b0331941a", "837e04531f2003d5"),
-            # VA 0x36c20 (FOFF 0x35c20) in HdiSession::HandleHotplug(int):
-            # Unlock HdiSession::mMutex ([sp,#8]) around DoHotPlugCallback (OnHotPlug Binder IPC
-            # into render_service) and re-lock afterward to eliminate the AB-BA deadlock that caused
-            # 15s render_service SERVICE_BLOCK sysfreeze whenever a DisplayPort cable was plugged in.
+            "lib64/libskia_canvaskit.z.so",
+            "f046f4575e6f2f798a92c2412e85eead7f857c2e09cfbb20fd72a314a4656251",
+            # VA 0x6e30ac (FOFF 0x6e20ac) in GrVkCaps::applyDriverCorrectnessWorkarounds:
+            # NOP `and x8, x8, #0xffffffffffffff7f` for kQualcomm_VkVendor (0x5143) so
+            # fInputAttachmentSupport (bit 7) stays enabled on Mesa Turnip (matching Maleoon/Mali).
+            # Prevents falling back to Skia's dstCopy (vkCmdCopyImage) path whose bottom-left Y-flip
+            # sampled unwritten scratch memory in the bottom half of 1024x256, corrupting the
+            # DynamicBrightnessBlender clock date/lunar row on both lockscreen and home screen.
+            ((0x6E20AC, "08f97892", "1f2003d5"),),
+        ),
+    ),
+    "mesa_rgb10": (
+        (
+            "lib64/libEGL_mesa.so",
+            "86246004af2a911150ab9a3a45486c56a03a287ce4d82aca3180187115ec8d85",
+            # Device-gated (verified on OPD2404 / SM8650; opt-in on other devices):
+            # (1) Replace skipped BGRA_8888 visual entry[3] ({20, 54}) with RGBA_1010102 ({34, 112})
+            #     so 10-bit wide-gamut GLES apps (e.g. HiNote PenKit InfiniteEngine) succeed via Zink + Turnip.
+            # (2) Redirect hardcoded /usr1/.../etc/drirc path -> /system/etc/drirc.
             (
-                0x35C20,
-                "a2a28452fc03002a08000012600080526100805202a0a172a3feff90639c3791c4feff9084ec1591e50318aa86118052e703132ae80300b9",
-                "fc03002ab42a40f9b40300b4e00740f988050094880a41a981030012e003132a00013fd6940240f974ffffb5e00740f97c05009412000014",
+                (0x144B0, "1400000036000000", "2200000070000000"),
+                (
+                    0xEF76,
+                    "2f757372312f686d6f735f666f725f73797374656d2f7372632f696e6372656d656e742f736f75726365636f64652f6f75742f67656e657269635f67656e657269635f61726d5f36346f6e6c792f67656e6572616c5f616c6c5f7461626c65745f7374616e646172645f6879627269642f746869726470617274792f6d65736133642f6574632f6472697263",
+                    "2f73797374656d2f6574632f6472697263000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+                ),
             ),
         ),
     ),
-)
+}
+
+# Verified device-specific vendor library binary patches (keyed by device id).
+DEVICE_VENDOR_BINARY_PATCHES = {
+    "opd2513": (
+        (
+            "lib64/libdisplay_composer_vendor.z.so",
+            "c823d686b3f41efc6dcb7353af003f2d8a46d6535d73fe713653090be02f3140",
+            (
+                # VA 0x15c40 (FOFF 0x14c40) in DrmConnector::SetBrightness:
+                # Commercial HMOS passes 16-bit backlight levels (0..65535); replace min(level, maxBr)
+                # with `lsr w3, w20, #4; nop` to map 0..65535 -> 0..4095 exact while keeping 0..255 scaling.
+                (0x14C40, "1f01146b0331941a", "837e04531f2003d5"),
+                # VA 0x36c20 (FOFF 0x35c20) in HdiSession::HandleHotplug(int):
+                # Unlock HdiSession::mMutex ([sp,#8]) around DoHotPlugCallback (OnHotPlug Binder IPC
+                # into render_service) and re-lock afterward to eliminate the AB-BA deadlock that caused
+                # 15s render_service SERVICE_BLOCK sysfreeze whenever a DisplayPort cable was plugged in.
+                (
+                    0x35C20,
+                    "a2a28452fc03002a08000012600080526100805202a0a172a3feff90639c3791c4feff9084ec1591e50318aa86118052e703132ae80300b9",
+                    "fc03002ab42a40f9b40300b4e00740f988050094880a41a981030012e003132a00013fd6940240f974ffffb5e00740f97c05009412000014",
+                ),
+            ),
+        ),
+    ),
+}
 
 
 def unlink_and_write(path: Path, content: str, mode: int = 0o644) -> None:
@@ -243,8 +257,11 @@ def hardlink_stage(src: Path, dst: Path) -> None:
     subprocess.check_call(["cp", "-al", str(src), str(dst)])
 
 
-def stage_system(root: Path, cfg: dict, brand_mode: str) -> None:
+def stage_system(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
     print("=== [1/5] Staging & patching system (EROFS workspace) ===")
+    features = profile.get("features", {})
+    overlays_dir = root / profile.get("overlays_dir", "overlays")
+    work_subdir = profile.get("work_subdir", "pad3pro_baseline")
     src_ws = root / "work/qxs_fs/system"
     dst_ws = root / "staging/system"
     hardlink_stage(src_ws, dst_ws)
@@ -411,8 +428,8 @@ def stage_system(root: Path, cfg: dict, brand_mode: str) -> None:
     if igraphics_layer.is_file():
         igraphics_layer.unlink()
 
-    # 8. Inject Pad 3 Pro pure-SW RKC HUKS engine into chipset-sdk-sp + /system/lib64 symlink
-    huks_src = root / "work/pad3pro_baseline/libhuks_engine_core_standard.z.so"
+    # 8. Inject baseline pure-SW RKC HUKS engine into chipset-sdk-sp + /system/lib64 symlink
+    huks_src = root / "work" / work_subdir / "libhuks_engine_core_standard.z.so"
     huks_dst = sys_dir / "lib64/chipset-sdk-sp/libhuks_engine_core_standard.z.so"
     unlink_and_copy(huks_src, huks_dst, mode=0o644)
     huks_link = sys_dir / "lib64/libhuks_engine_core_standard.z.so"
@@ -447,19 +464,24 @@ def stage_system(root: Path, cfg: dict, brand_mode: str) -> None:
     for ini in (sys_dir / "etc").glob("ld-musl-namespace-aarch64*.ini"):
         patch_musl_namespace(ini, extra_ns_libs)
 
-    # 10. Reachable DNS & Mesa drirc (disable GL_EXT_blend_func_extended for HiShell GLSL ES 3.20)
+    # 10. Reachable DNS & Mesa drirc (device/feature-gated options)
     unlink_and_write(
         sys_dir / "etc/resolv.conf",
         "nameserver 223.5.5.5\nnameserver 223.6.6.6\nnameserver 119.29.29.29\n",
     )
+    drirc_options = []
+    if features.get("drirc_disable_blend_func_extended", True):
+        drirc_options.append('            <option name="disable_blend_func_extended" value="true" />')
+    if features.get("mesa_rgb10", False):
+        drirc_options.append('            <option name="allow_rgb10_configs" value="true" />')
+    drirc_body = "\n".join(drirc_options) + ("\n" if drirc_options else "")
     unlink_and_write(
         sys_dir / "etc/drirc",
         '<?xml version="1.0"?>\n'
         "<driconf>\n"
         "    <device>\n"
         '        <application name="Default">\n'
-        '            <option name="disable_blend_func_extended" value="true" />\n'
-        '            <option name="allow_rgb10_configs" value="true" />\n'
+        f"{drirc_body}"
         "        </application>\n"
         "    </device>\n"
         "</driconf>\n",
@@ -474,8 +496,15 @@ def stage_system(root: Path, cfg: dict, brand_mode: str) -> None:
         fc_txt += "/system/etc/drirc u:object_r:system_etc_file:s0\n"
         unlink_and_write(fc_cfg, fc_txt)
 
-    # 10b. Verified binary patches (e.g., libbms.z.so CheckShellInstall for `bm install`)
-    for rel_path, expected_sha, patches in SYSTEM_BINARY_PATCHES:
+    # 10b. Verified binary patches (common + device/feature-gated)
+    active_system_patches = list(COMMON_SYSTEM_BINARY_PATCHES)
+    for feat_name, feat_patches in FEATURE_SYSTEM_BINARY_PATCHES.items():
+        if features.get(feat_name, False):
+            active_system_patches.extend(feat_patches)
+            print(f"  [feature] Enabled system binary patch group: {feat_name}")
+        else:
+            print(f"  [feature] Skipped system binary patch group: {feat_name} (disabled for {profile['id']})")
+    for rel_path, expected_sha, patches in active_system_patches:
         target = sys_dir / rel_path
         if not target.is_file():
             raise FileNotFoundError(f"Missing binary patch target: {target}")
@@ -520,42 +549,43 @@ def stage_system(root: Path, cfg: dict, brand_mode: str) -> None:
                 print(f"  [fix-mode] Made staged copy readable: {p.relative_to(sys_root)}")
 
     # 10d. Gunyah pVM virtualization stack (StratoVirt Gunyah + EDK2 Gunyah UEFI + OETool ISO symlink + vm_manager caps)
-    gunyah_overlays = (
-        (
-            "overlays/system/bin/virt_service/vm_engine/stratovirt/stratovirt",
-            "bin/virt_service/vm_engine/stratovirt/stratovirt",
-            0o755,
-        ),
-        (
-            "overlays/system/opt/virt_service/virtualized_hwf/stratovirt-uefi",
-            "opt/virt_service/virtualized_hwf/stratovirt-uefi",
-            0o644,
-        ),
-    )
-    for src_rel, dst_rel, mode in gunyah_overlays:
-        src_p = root / src_rel
-        if src_p.is_file():
-            dst_p = sys_dir / dst_rel
-            unlink_and_copy(src_p, dst_p, mode=mode)
-            print(f"  [gunyah] Installed /system/{dst_rel} ({src_p.stat().st_size} B)")
+    if features.get("gunyah_vm", False):
+        gunyah_overlays = (
+            (
+                "system/bin/virt_service/vm_engine/stratovirt/stratovirt",
+                "bin/virt_service/vm_engine/stratovirt/stratovirt",
+                0o755,
+            ),
+            (
+                "system/opt/virt_service/virtualized_hwf/stratovirt-uefi",
+                "opt/virt_service/virtualized_hwf/stratovirt-uefi",
+                0o644,
+            ),
+        )
+        for src_rel, dst_rel, mode in gunyah_overlays:
+            src_p = overlays_dir / src_rel
+            if src_p.is_file():
+                dst_p = sys_dir / dst_rel
+                unlink_and_copy(src_p, dst_p, mode=mode)
+                print(f"  [gunyah] Installed /system/{dst_rel} ({src_p.stat().st_size} B)")
 
-    # Symlink oetool_gunyah.iso -> /sys_prod/opt/virt_service/oetool_gunyah.iso so system.img
-    # stays within its preserved HVB image length while stratovirt opens the canonical /system path.
-    oetool_src = root / "overlays/system/opt/virt_service/virtualized_hwf/oetool_gunyah.iso"
-    if oetool_src.is_file():
-        dst_link = sys_dir / "opt/virt_service/virtualized_hwf/oetool_gunyah.iso"
-        if dst_link.exists() or dst_link.is_symlink():
-            dst_link.unlink()
-        os.symlink("/sys_prod/opt/virt_service/oetool_gunyah.iso", dst_link)
-        print("  [gunyah] Symlinked /system/opt/virt_service/virtualized_hwf/oetool_gunyah.iso -> /sys_prod/opt/virt_service/oetool_gunyah.iso")
-        fs_txt = fs_cfg.read_text(encoding="utf-8")
-        fc_txt = fc_cfg.read_text(encoding="utf-8")
-        if "/system/opt/virt_service/virtualized_hwf/oetool_gunyah.iso " not in fs_txt:
-            fs_txt += "/system/opt/virt_service/virtualized_hwf/oetool_gunyah.iso 0 0 0777\n"
-            unlink_and_write(fs_cfg, fs_txt)
-        if "/system/opt/virt_service/virtualized_hwf/oetool_gunyah\\.iso" not in fc_txt:
-            fc_txt += "/system/opt/virt_service/virtualized_hwf/oetool_gunyah\\.iso u:object_r:ohsw_opt_file:s0\n"
-            unlink_and_write(fc_cfg, fc_txt)
+        # Symlink oetool_gunyah.iso -> /sys_prod/opt/virt_service/oetool_gunyah.iso so system.img
+        # stays within its preserved HVB image length while stratovirt opens the canonical /system path.
+        oetool_src = overlays_dir / "system/opt/virt_service/virtualized_hwf/oetool_gunyah.iso"
+        if oetool_src.is_file():
+            dst_link = sys_dir / "opt/virt_service/virtualized_hwf/oetool_gunyah.iso"
+            if dst_link.exists() or dst_link.is_symlink():
+                dst_link.unlink()
+            os.symlink("/sys_prod/opt/virt_service/oetool_gunyah.iso", dst_link)
+            print("  [gunyah] Symlinked /system/opt/virt_service/virtualized_hwf/oetool_gunyah.iso -> /sys_prod/opt/virt_service/oetool_gunyah.iso")
+            fs_txt = fs_cfg.read_text(encoding="utf-8")
+            fc_txt = fc_cfg.read_text(encoding="utf-8")
+            if "/system/opt/virt_service/virtualized_hwf/oetool_gunyah.iso " not in fs_txt:
+                fs_txt += "/system/opt/virt_service/virtualized_hwf/oetool_gunyah.iso 0 0 0777\n"
+                unlink_and_write(fs_cfg, fs_txt)
+            if "/system/opt/virt_service/virtualized_hwf/oetool_gunyah\\.iso" not in fc_txt:
+                fc_txt += "/system/opt/virt_service/virtualized_hwf/oetool_gunyah\\.iso u:object_r:ohsw_opt_file:s0\n"
+                unlink_and_write(fc_cfg, fc_txt)
 
     vm_mgr_cfg = sys_dir / "etc/init/vm_manager.cfg"
     if vm_mgr_cfg.is_file():
@@ -742,9 +772,11 @@ def stage_preload(root: Path, keep_preload: bool) -> None:
         unlink_and_write(opts_p, txt)
 
 
-def stage_vendor(root: Path, cfg: dict, brand_mode: str) -> None:
-    print("=== [4/5] Staging & patching Pad 3 Pro SM8850 vendor.img ===")
-    p3p_vendor = root / "work/pad3pro_baseline/vendor.img"
+def stage_vendor(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
+    device_id = profile["id"]
+    work_subdir = profile.get("work_subdir", "pad3pro_baseline")
+    print(f"=== [4/5] Staging & patching {device_id} OH baseline vendor.img ===")
+    p3p_vendor = root / "work" / work_subdir / "vendor.img"
     qxs_selinux = root / "work/qxs_fs/vendor/vendor/etc/selinux"
     dst_dir = root / "staging/vendor"
     dst_dir.mkdir(parents=True, exist_ok=True)
@@ -956,10 +988,10 @@ def stage_vendor(root: Path, cfg: dict, brand_mode: str) -> None:
             print(f"  [vendor-overlay] {dst_rel} ({src_p.stat().st_size} B, sha256={sha})")
 
     # Overlay QXS-W20 split SELinux CIL policy + prebuild_sepolicy into vendor/etc/selinux
-    # Also apply verified vendor ELF patches for any target not replaced by a rebuilt overlay.
+    # Also apply verified device-specific vendor ELF patches for any target not replaced by a rebuilt overlay.
     tmp_vpatch = dst_dir / "tmp_vpatch"
     tmp_vpatch.mkdir(exist_ok=True)
-    for rel_path, expected_sha, patches in VENDOR_BINARY_PATCHES:
+    for rel_path, expected_sha, patches in DEVICE_VENDOR_BINARY_PATCHES.get(device_id, ()):
         if rel_path in overlaid_vendor_libs:
             continue
         out_f = tmp_vpatch / Path(rel_path).name
@@ -1076,21 +1108,41 @@ def stage_ramdisk(root: Path) -> None:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Stage & patch HMOS 7.0.0.130 for OnePlus Pad 3 Pro")
+    ap = argparse.ArgumentParser(description="Stage & patch HMOS 7.0.0.130 for oh-driver target devices")
     ap.add_argument("--root", required=True)
-    ap.add_argument("--config", required=True)
-    ap.add_argument("--brand", choices=["oneplus", "huawei"], default="huawei")
+    ap.add_argument("--config", help="Optional firmware config JSON override (defaults to device profile)")
+    ap.add_argument("--device", default=DEFAULT_DEVICE_ID, help=f"Target device ID (default: {DEFAULT_DEVICE_ID})")
+    ap.add_argument("--device-profile", help="Explicit path to device.json profile")
+    ap.add_argument("--brand", choices=["oneplus", "huawei"], help="Device branding override")
+    ap.add_argument("--enable-feature", action="append", default=[], help="Enable optional feature flag (repeatable)")
+    ap.add_argument("--disable-feature", action="append", default=[], help="Disable optional feature flag (repeatable)")
     ap.add_argument("--strip-ai-model", action="store_true", help="Optionally remove 4.6 GiB Kirin ai_model")
     ap.add_argument("--keep-preload", action="store_true", help="Keep 2.84 GiB preload 3rd-party APPs")
     args = ap.parse_args()
 
     root = Path(args.root).resolve()
-    cfg = json.loads(Path(args.config).read_text(encoding="utf-8"))
+    profile = load_device_profile(
+        root,
+        device_id=args.device,
+        profile_path=Path(args.device_profile) if args.device_profile else None,
+        enable_features=args.enable_feature,
+        disable_features=args.disable_feature,
+    )
+    if profile["port_mode"] != "oh-driver":
+        raise SystemExit(
+            f"[ERROR] Device '{profile['id']}' uses port_mode='{profile['port_mode']}'; "
+            f"use scripts/hm2qcom.sh --device {profile['id']} (dispatches to {profile.get('builder_script')})."
+        )
+    cfg = load_merged_config(root, profile, Path(args.config) if args.config else None)
+    brand_mode = args.brand or profile.get("default_brand", "huawei")
+    feat_summary = ", ".join(f"{k}={'on' if v else 'off'}" for k, v in sorted(profile.get("features", {}).items()))
+    print(f"=== Target device: {profile['id']} ({profile.get('name')}) | mode={profile['port_mode']} | brand={brand_mode} ===")
+    print(f"=== Features: {feat_summary} ===")
 
-    stage_system(root, cfg, args.brand)
-    stage_sys_prod(root, cfg, args.brand, args.strip_ai_model)
+    stage_system(root, cfg, profile, brand_mode)
+    stage_sys_prod(root, cfg, brand_mode, args.strip_ai_model)
     stage_preload(root, args.keep_preload)
-    stage_vendor(root, cfg, args.brand)
+    stage_vendor(root, cfg, profile, brand_mode)
     stage_ramdisk(root)
     print("=== All partitions staged & patched cleanly ===")
     return 0

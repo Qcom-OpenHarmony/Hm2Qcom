@@ -1,0 +1,34 @@
+{
+  "id": "opd2513",
+  "name": "OnePlus Pad 3 Pro",
+  "model": "OPD2513",
+  "soc": "Qualcomm SM8850 (Snapdragon 8 Elite Gen 5)",
+  "gpu": "Adreno 840 (Mesa Turnip)",
+  "kernel": "GKI 6.12",
+  "display": "3392x2400 @ 144Hz",
+  "port_mode": "oh-driver",
+  "port_mode_description": "OpenHarmony native driver / baseline vendor+chip_prod port",
+  "firmware_config": "config/qxs_w20_7.0.0.130.json",
+  "default_brand": "huawei",
+  "default_baseline_dir": "/mnt/c/temp/pad3pro_flash",
+  "work_subdir": "pad3pro_baseline",
+  "overlays_dir": "overlays",
+  "src_dir": "src",
+  "target": {
+    "hardware": "pad3pro",
+    "super_device_size": 16626221056,
+    "brand": "OnePlus",
+    "manufacturer": "OnePlus",
+    "name": "OnePlus Pad 3 Pro",
+    "model": "OPD2513",
+    "processor": "Snapdragon 8 Elite Gen 5",
+    "serial": "4C74D434"
+  },
+  "features": {
+    "mesa_rgb10": false,
+    "drirc_disable_blend_func_extended": true,
+    "skia_input_attachment": true,
+    "gunyah_vm": true,
+    "tablet_sw": true
+  }
+}
