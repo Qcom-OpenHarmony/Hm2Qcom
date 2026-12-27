@@ -1,0 +1,64 @@
+diff --git a/src/freedreno/vulkan/tu_knl_kgsl.cc b/src/freedreno/vulkan/tu_knl_kgsl.cc
+index dcd675a..ca4e402 100644
+--- a/src/freedreno/vulkan/tu_knl_kgsl.cc
++++ b/src/freedreno/vulkan/tu_knl_kgsl.cc
+@@ -557,13 +557,56 @@ kgsl_bo_finish(struct tu_device *dev, struct tu_bo *bo)
+ 
+    TU_RMV(bo_destroy, dev, bo);
+ 
+-   struct kgsl_gpumem_free_id req = {
+-      .id = bo->gem_handle
+-   };
++   uint32_t handle = bo->gem_handle;
+ 
+    /* Tell sparse array that entry is free */
+    memset(bo, 0, sizeof(*bo));
+ 
++   /* Defer GPU VA unmap in KGSL until the latest submitted GPU command on
++    * queue 0 retires, preventing CCU/GMEM premature-free GPU page faults
++    * (e.g. Zink/ArkWeb recycling render targets while CCU flush is in flight).
++    */
++   if (dev->queue_count[0] > 0 && dev->queues[0]) {
++      /* Wait/defer across all queues on this device so no drawctxt CCU can fault */
++      bool deferred = false;
++      for (int q = 0; q < dev->queue_count[0]; q++) {
++         uint32_t ctx_id = dev->queues[0][q].msm_queue_id;
++         int fence = p_atomic_read(&dev->queues[0][q].fence);
++         if (!ctx_id || fence < 0)
++            continue;
++         if (dev->queue_count[0] == 1) {
++            struct kgsl_gpu_event_timestamp ts_event = {
++               .context_id = ctx_id,
++               .timestamp = (uint32_t)fence,
++            };
++            struct kgsl_gpuobj_free free_req = {
++               .flags = KGSL_GPUOBJ_FREE_ON_EVENT,
++               .priv = (uintptr_t)&ts_event,
++               .id = handle,
++               .type = KGSL_GPU_EVENT_TIMESTAMP,
++               .len = sizeof(ts_event),
++            };
++            if (safe_ioctl(dev->physical_device->local_fd, IOCTL_KGSL_GPUOBJ_FREE, &free_req) == 0) {
++               deferred = true;
++               break;
++            }
++         }
++         /* Fallback if IOCTL_KGSL_GPUOBJ_FREE is unsupported or multi-queue: wait for GPU retirement */
++         struct kgsl_device_waittimestamp_ctxtid wait = {
++            .context_id = ctx_id,
++            .timestamp = (uint32_t)fence,
++            .timeout = 50,
++         };
++         safe_ioctl(dev->physical_device->local_fd, IOCTL_KGSL_DEVICE_WAITTIMESTAMP_CTXTID, &wait);
++      }
++      if (deferred)
++         return;
++   }
++
++   struct kgsl_gpumem_free_id req = {
++      .id = handle
++   };
++
+    safe_ioctl(dev->physical_device->local_fd, IOCTL_KGSL_GPUMEM_FREE_ID, &req);
+ }
+ 
