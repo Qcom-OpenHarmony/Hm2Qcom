@@ -97,7 +97,7 @@ static int g_pendingCount = 0;
 static SensorUser g_user;
 
 static int readRotOffsetDeg(void) {
-    int fd = open("/data/local/tmp/opd_rot_offset", O_RDONLY | O_CLOEXEC);
+    int fd = open("/data/local/tmp/hm2q_rot_offset", O_RDONLY | O_CLOEXEC);
     if (fd < 0) return 0;
     char buf[32] = {0};
     ssize_t n = read(fd, buf, sizeof(buf) - 1);
@@ -126,9 +126,9 @@ static int32_t computeStatusFromGravity(float gx, float gy, float gz, int32_t pr
         *outDeg = -1.0f;
         return prevStatus;
     }
-    /* Map gravity (gx, gy) to HarmonyOS HandleDeviceSensorRotation clockwise angle:
-     * 0=up(+Y), 90=right(+X -> status 3), 180=down(-Y -> status 2), 270=left(-X -> status 1). */
-    float deg = atan2f(gx, gy) * (180.0f / 3.14159265f);
+    /* Map gravity (gx, gy) to HarmonyOS HandleDeviceSensorRotation clockwise angle
+     * (verified on OPD2513 across all 4 orientations: both long & short edges). */
+    float deg = atan2f(-gx, -gy) * (180.0f / 3.14159265f);
     deg += (float)readRotOffsetDeg();
     while (deg < 0.0f) deg += 360.0f;
     while (deg >= 360.0f) deg -= 360.0f;
