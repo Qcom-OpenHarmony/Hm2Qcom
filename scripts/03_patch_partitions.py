@@ -921,6 +921,11 @@ def stage_vendor(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
     if tablet_sw_src is not None:
         build_static_aarch64(tablet_sw_src, tablet_sw_bin, werror=True)
 
+    adsp_boot_bin = dst_dir / f"{hw}_adsp_boot"
+    adsp_boot_src = resolve_src(root, profile, f"{hw}_adsp_boot.c", fallback_root=(hw == "pad3pro"))
+    if adsp_boot_src is not None:
+        build_static_aarch64(adsp_boot_src, adsp_boot_bin, werror=True)
+
     # Deterministic 64-hex UDID derived from device serial
     udid = hashlib.sha256(f"{hw}:{tgt['serial']}".encode()).hexdigest().upper()
     para_txt += (
@@ -966,6 +971,7 @@ def stage_vendor(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
     add_vendor_file(tee_bin if tee_src else None, "bin/tee_unavailable", mode="0100755", gid=2000)
     add_vendor_file(wowlan_bin if wowlan_src else None, f"bin/{hw}_wowlan", mode="0100755", gid=2000)
     add_vendor_file(tablet_sw_bin if tablet_sw_src else None, f"bin/{hw}_tablet_sw", mode="0100755", gid=2000)
+    add_vendor_file(adsp_boot_bin if adsp_boot_src else None, f"bin/{hw}_adsp_boot", mode="0100755", gid=2000)
     add_vendor_file(prod_para, f"etc/param/product_{hw}.para")
 
     # Battery split config exposing charge_scene.charger_type -> /data/service/el0/battery/charger_type
