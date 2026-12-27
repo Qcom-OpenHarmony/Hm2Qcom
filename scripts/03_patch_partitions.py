@@ -631,44 +631,32 @@ def stage_system(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
                 os.chmod(p, st.st_mode | 0o400)
                 print(f"  [fix-mode] Made staged copy readable: {p.relative_to(sys_root)}")
 
-    # 10d. Gunyah pVM virtualization stack (StratoVirt Gunyah + EDK2 Gunyah UEFI + OETool ISO symlink + vm_manager caps)
+    # 10d. Gunyah pVM virtualization stack (StratoVirt Gunyah + EDK2 Gunyah UEFI + OETool ISO symlinks + vm_manager caps)
     if features.get("gunyah_vm", False):
-        gunyah_overlays = (
-            (
-                "system/bin/virt_service/vm_engine/stratovirt/stratovirt",
-                "bin/virt_service/vm_engine/stratovirt/stratovirt",
-                0o755,
-            ),
-            (
-                "system/opt/virt_service/virtualized_hwf/stratovirt-uefi",
-                "opt/virt_service/virtualized_hwf/stratovirt-uefi",
-                0o644,
-            ),
-        )
-        for src_rel, dst_rel, mode in gunyah_overlays:
-            src_p = resolve_overlay(root, profile, src_rel)
-            if src_p is not None:
-                dst_p = sys_dir / dst_rel
-                unlink_and_copy(src_p, dst_p, mode=mode)
-                print(f"  [gunyah] Installed /system/{dst_rel} ({src_p.stat().st_size} B)")
+        sv_src = resolve_overlay(root, profile, "system/bin/virt_service/vm_engine/stratovirt/stratovirt")
+        if sv_src is not None:
+            unlink_and_copy(sv_src, sys_dir / "bin/virt_service/vm_engine/stratovirt/stratovirt", mode=0o755)
+            print(f"  [gunyah] Installed /system/bin/virt_service/vm_engine/stratovirt/stratovirt ({sv_src.stat().st_size} B)")
 
-        # Symlink oetool_gunyah.iso -> /sys_prod/opt/virt_service/oetool_gunyah.iso so system.img
-        # stays within its preserved HVB image length while stratovirt opens the canonical /system path.
-        oetool_src = resolve_overlay(root, profile, "system/opt/virt_service/virtualized_hwf/oetool_gunyah.iso")
-        if oetool_src is not None:
-            dst_link = sys_dir / "opt/virt_service/virtualized_hwf/oetool_gunyah.iso"
-            if dst_link.exists() or dst_link.is_symlink():
-                dst_link.unlink()
-            os.symlink("/sys_prod/opt/virt_service/oetool_gunyah.iso", dst_link)
-            print("  [gunyah] Symlinked /system/opt/virt_service/virtualized_hwf/oetool_gunyah.iso -> /sys_prod/opt/virt_service/oetool_gunyah.iso")
-            fs_txt = fs_cfg.read_text(encoding="utf-8")
-            fc_txt = fc_cfg.read_text(encoding="utf-8")
-            if "/system/opt/virt_service/virtualized_hwf/oetool_gunyah.iso " not in fs_txt:
-                fs_txt += "/system/opt/virt_service/virtualized_hwf/oetool_gunyah.iso 0 0 0777\n"
-                unlink_and_write(fs_cfg, fs_txt)
-            if "/system/opt/virt_service/virtualized_hwf/oetool_gunyah\\.iso" not in fc_txt:
-                fc_txt += "/system/opt/virt_service/virtualized_hwf/oetool_gunyah\\.iso u:object_r:ohsw_opt_file:s0\n"
-                unlink_and_write(fc_cfg, fc_txt)
+        # Symlink stratovirt-uefi & oetool_gunyah.iso -> /sys_prod/opt/virt_service/* so system.img
+        # stays within its preserved HVB image length while stratovirt opens the canonical /system paths.
+        for fn in ("stratovirt-uefi", "oetool_gunyah.iso"):
+            ovl_src = resolve_overlay(root, profile, f"system/opt/virt_service/virtualized_hwf/{fn}")
+            if ovl_src is not None:
+                dst_link = sys_dir / "opt/virt_service/virtualized_hwf" / fn
+                if dst_link.exists() or dst_link.is_symlink():
+                    dst_link.unlink()
+                os.symlink(f"/sys_prod/opt/virt_service/{fn}", dst_link)
+                print(f"  [gunyah] Symlinked /system/opt/virt_service/virtualized_hwf/{fn} -> /sys_prod/opt/virt_service/{fn}")
+                fs_txt = fs_cfg.read_text(encoding="utf-8")
+                fc_txt = fc_cfg.read_text(encoding="utf-8")
+                if f"/system/opt/virt_service/virtualized_hwf/{fn} " not in fs_txt:
+                    fs_txt += f"/system/opt/virt_service/virtualized_hwf/{fn} 0 0 0777\n"
+                    unlink_and_write(fs_cfg, fs_txt)
+                esc_fn = re.escape(fn)
+                if f"/system/opt/virt_service/virtualized_hwf/{esc_fn}" not in fc_txt:
+                    fc_txt += f"/system/opt/virt_service/virtualized_hwf/{esc_fn} u:object_r:ohsw_opt_file:s0\n"
+                    unlink_and_write(fc_cfg, fc_txt)
 
     vm_mgr_cfg = sys_dir / "etc/init/vm_manager.cfg"
     if vm_mgr_cfg.is_file():
@@ -826,13 +814,14 @@ def stage_sys_prod(root: Path, cfg: dict, profile: dict, brand_mode: str, strip_
     if dm_src is not None:
         unlink_and_copy(dm_src, sp_dir / "etc/window/resources/display_manager_config.xml", mode=0o644)
 
-    # Install Gunyah clean-install OETool ISO into /sys_prod/opt/virt_service/oetool_gunyah.iso
+    # Install Gunyah UEFI firmware & OETool ISO into /sys_prod/opt/virt_service/
     if features.get("gunyah_vm", False):
-        oetool_src = resolve_overlay(root, profile, "system/opt/virt_service/virtualized_hwf/oetool_gunyah.iso")
-        if oetool_src is not None:
-            dst_iso = sp_dir / "opt/virt_service/oetool_gunyah.iso"
-            unlink_and_copy(oetool_src, dst_iso, mode=0o644)
-            print(f"  [gunyah] Installed /sys_prod/opt/virt_service/oetool_gunyah.iso ({oetool_src.stat().st_size} B)")
+        for fn in ("stratovirt-uefi", "oetool_gunyah.iso"):
+            ovl_src = resolve_overlay(root, profile, f"system/opt/virt_service/virtualized_hwf/{fn}")
+            if ovl_src is not None:
+                dst_f = sp_dir / "opt/virt_service" / fn
+                unlink_and_copy(ovl_src, dst_f, mode=0o644)
+                print(f"  [gunyah] Installed /sys_prod/opt/virt_service/{fn} ({ovl_src.stat().st_size} B)")
 
     # Prepare file_contexts with /sys_prod prefix for mkfs.erofs --mount-point=/sys_prod
     raw_fc = dst_ws / "config/sys_prod_file_contexts"
