@@ -1159,6 +1159,9 @@ def stage_vendor(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
         ("vendor/lib64/libsm8850_sensor_vdi_impl.z.so", "lib64/libhdi_sensor_impl.z.so"),
         ("vendor/lib64/libsm8850_sensor_vdi_impl.z.so", "lib64/libsm8850_sensor_vdi_impl.z.so"),
         ("vendor/lib64/libbt_vendor.z.so", "lib64/chipset-sdk/libbt_vendor.z.so"),
+        ("vendor/lib64/libaudio_render_adapter.z.so", "lib64/libaudio_render_adapter.z.so"),
+        ("vendor/lib64/libaudio_primary_impl_vendor.z.so", "lib64/libaudio_primary_impl_vendor.z.so"),
+        ("vendor/etc/audio/audio_policy_config.xml", "etc/audio/audio_policy_config.xml"),
     )
     for src_rel, dst_rel in vendor_lib_overlays:
         src_p = resolve_overlay(root, profile, src_rel, fallback_root=False)
