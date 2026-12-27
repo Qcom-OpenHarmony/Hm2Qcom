@@ -29,6 +29,7 @@
     "drirc_disable_blend_func_extended": true,
     "skia_input_attachment": true,
     "gunyah_vm": true,
-    "tablet_sw": true
+    "tablet_sw": true,
+    "gravity_rotation_agent": true
   }
 }

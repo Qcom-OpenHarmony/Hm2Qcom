@@ -156,6 +156,22 @@ FEATURE_SYSTEM_BINARY_PATCHES = {
             ),
         ),
     ),
+    "gravity_rotation_agent": (
+        (
+            "lib64/platformsdk/libscreen_session_manager.z.so",
+            "5043ff4ca89eb35c3b49de17a16e30c6b14c0e4a10c6d1d8b50082096acefc27",
+            # Redirect dlopen of Kirin MSDP libmotion_agent.z.so -> our gravity-driven
+            # libopd_rot_ag.z.so (subscribes to ADSP SENSOR_TYPE_GRAVITY=257 via libsensor_agent.z.so;
+            # leaves original libmotion_agent.z.so untouched for other callers).
+            (
+                (
+                    0x9CACF,
+                    "2f73797374656d2f6c696236342f706c6174666f726d73646b2f6c69626d6f74696f6e5f6167656e742e7a2e736f",
+                    "2f73797374656d2f6c696236342f706c6174666f726d73646b2f6c69626f70645f726f745f61672e7a2e736f0000",
+                ),
+            ),
+        ),
+    ),
 }
 
 # Verified device-specific vendor library binary patches (keyed by device id).
@@ -519,6 +535,21 @@ def stage_system(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
     if "/system/etc/drirc" not in fc_txt:
         fc_txt += "/system/etc/drirc u:object_r:system_etc_file:s0\n"
         unlink_and_write(fc_cfg, fc_txt)
+
+    # 10a. Install gravity-driven rotation agent (libopd_rot_ag.z.so) when enabled
+    if features.get("gravity_rotation_agent", False):
+        rot_src = resolve_overlay(root, profile, "system/lib64/platformsdk/libopd_rot_ag.z.so")
+        if rot_src is None:
+            raise FileNotFoundError("Missing overlays/system/lib64/platformsdk/libopd_rot_ag.z.so")
+        unlink_and_copy(rot_src, sys_dir / "lib64/platformsdk/libopd_rot_ag.z.so", mode=0o644)
+        fs_txt = fs_cfg.read_text(encoding="utf-8")
+        if "/system/lib64/platformsdk/libopd_rot_ag.z.so" not in fs_txt:
+            fs_txt += "/system/lib64/platformsdk/libopd_rot_ag.z.so 0 0 0644\n"
+            unlink_and_write(fs_cfg, fs_txt)
+        fc_txt = fc_cfg.read_text(encoding="utf-8")
+        if "libopd_rot_ag" not in fc_txt:
+            fc_txt += "/system/lib64/platformsdk/libopd_rot_ag\\.z\\.so u:object_r:system_lib_file:s0\n"
+            unlink_and_write(fc_cfg, fc_txt)
 
     # 10b. Verified binary patches (common + device/feature-gated)
     active_system_patches = list(COMMON_SYSTEM_BINARY_PATCHES)
