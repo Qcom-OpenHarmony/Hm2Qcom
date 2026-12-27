@@ -10,8 +10,8 @@ w /sys/kernel/mm/lru_gen/min_ttl_ms 1000
 
 # 2. VM & zRAM reclaim tuning (eliminates swap-in stalls and direct-reclaim freezes)
 w /proc/sys/vm/page-cluster 0
-w /proc/sys/vm/swappiness 100
-w /proc/sys/vm/watermark_scale_factor 125
+w /proc/sys/vm/swappiness 60
+w /proc/sys/vm/watermark_scale_factor 50
 w /proc/sys/vm/min_free_kbytes 65536
 w /proc/sys/vm/vfs_cache_pressure 80
 w /proc/sys/vm/dirty_background_ratio 5
