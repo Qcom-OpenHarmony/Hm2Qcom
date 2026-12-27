@@ -1,0 +1,67 @@
+diff --git a/audio/hdi_service/primary_impl/src/audio_render.c b/audio/hdi_service/primary_impl/src/audio_render.c
+index 8d3b3a5686..05d275be6f 100644
+--- a/audio/hdi_service/primary_impl/src/audio_render.c
++++ b/audio/hdi_service/primary_impl/src/audio_render.c
+@@ -1104,9 +1104,40 @@ int32_t AudioRenderGetExtraParams(struct IAudioRender *handle, char *keyValueLis
+ int32_t AudioRenderReqMmapBuffer(
+     struct IAudioRender *handle, int32_t reqSize, struct AudioMmapBufferDescriptor *desc)
+ {
+-    (void)handle;
+-    (void)reqSize;
+-    (void)desc;
++    AUDIO_FUNC_LOGD("Enter.");
++    struct AudioHwRender *render = (struct AudioHwRender *)handle;
++    if (render == NULL || desc == NULL) {
++        return AUDIO_ERR_INVALID_PARAM;
++    }
++
++    InterfaceLibModeRenderPassthrough *pInterfaceLibModeRender = AudioPassthroughGetInterfaceLibModeRender();
++    if (pInterfaceLibModeRender == NULL || *pInterfaceLibModeRender == NULL) {
++        AUDIO_FUNC_LOGE("pInterfaceLibModeRender Is NULL");
++        return AUDIO_ERR_INTERNAL;
++    }
++    if (render->devDataHandle == NULL) {
++        return AUDIO_ERR_INTERNAL;
++    }
++
++    render->renderParam.frameRenderMode.mmapBufDesc.totalBufferFrames = reqSize;
++    int32_t ret =
++        (*pInterfaceLibModeRender)(render->devDataHandle, &render->renderParam, AUDIO_DRV_PCM_IOCTL_MMAP_BUFFER);
++    if (ret < 0) {
++        AUDIO_FUNC_LOGE("ReqMmapBuffer FAIL!");
++        return AUDIO_ERR_INTERNAL;
++    }
++
++    desc->memoryAddress = NULL;
++    desc->memoryFd = render->renderParam.frameRenderMode.mmapBufDesc.memoryFd;
++    desc->totalBufferFrames = render->renderParam.frameRenderMode.mmapBufDesc.totalBufferFrames;
++    desc->transferFrameSize = render->renderParam.frameRenderMode.mmapBufDesc.transferFrameSize;
++    desc->isShareable = render->renderParam.frameRenderMode.mmapBufDesc.isShareable;
++    desc->offset = render->renderParam.frameRenderMode.mmapBufDesc.offset;
++    desc->syncInfoSize = render->renderParam.frameRenderMode.mmapBufDesc.syncInfoSize;
++    desc->filePath = strdup("");
++    if (desc->filePath == NULL) {
++        return AUDIO_ERR_INTERNAL;
++    }
+     return AUDIO_SUCCESS;
+ }
+ 
+@@ -1136,14 +1167,10 @@ int32_t AudioRenderGetMmapPosition(struct IAudioRender *handle, uint64_t *frames
+ 
+     *frames = render->renderParam.frameRenderMode.frames;
+ 
+-    render->renderParam.frameRenderMode.time.tvSec =
+-        (int64_t)(render->renderParam.frameRenderMode.frames / render->renderParam.frameRenderMode.attrs.sampleRate);
+-
+-    uint64_t lastBufFrames =
+-        render->renderParam.frameRenderMode.frames % render->renderParam.frameRenderMode.attrs.sampleRate;
+-
+-    render->renderParam.frameRenderMode.time.tvNSec =
+-        (int64_t)((lastBufFrames * SEC_TO_NSEC) / render->renderParam.frameRenderMode.attrs.sampleRate);
++    struct timespec ts = {0, 0};
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    render->renderParam.frameRenderMode.time.tvSec = (int64_t)ts.tv_sec;
++    render->renderParam.frameRenderMode.time.tvNSec = (int64_t)ts.tv_nsec;
+ 
+     *time = render->renderParam.frameRenderMode.time;
+     return AUDIO_SUCCESS;

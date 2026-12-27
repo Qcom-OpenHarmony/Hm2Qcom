@@ -136,6 +136,15 @@ COMMON_SYSTEM_BINARY_PATCHES = (
         # Same cgroup2 -> cgroup1 magic check patch in lxc-start for AnCo container boot.
         ((0xC1D40, "094e8e52e96cac72", "691d9c52e904a072"),),
     ),
+    (
+        "lib64/libaudio_process_service.z.so",
+        "24f6e1e48760234172f4c063728946304cdb6ba6f70219d40a567dd7b6a8e588",
+        # VA 0x680c8 (FOFF 0x670c8) in HpaeRendererStreamImpl::HpaeRendererStreamImpl:
+        # Replace `tbnz w9, #1, loc_6828c` (290e0837) with unconditional `b loc_6828c` (71000014)
+        # so ALL FAST audio renderer streams use 2.5 ms spanSize (120 frames @ 48 kHz)
+        # without requiring Huawei's UltraFast bundle whitelist.
+        ((0x670C8, "290e0837", "71000014"),),
+    ),
 )
 
 # Feature-gated QXS-W20 system binary patches, enabled per device in devices/<id>/device.json
@@ -1278,6 +1287,12 @@ def stage_vendor(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
             if svc.get("name") == "blue_host" and svc.get("sandbox") != 0:
                 svc["sandbox"] = 0
                 changed_hdf = True
+            elif svc.get("name") == "audio_host":
+                caps = list(svc.get("caps", []))
+                if "SYS_NICE" not in caps:
+                    caps.append("SYS_NICE")
+                    svc["caps"] = caps
+                    changed_hdf = True
         if changed_hdf:
             unlink_and_write(hdf_cfg_tmp, json.dumps(hdf_data, indent=4) + "\n")
             cmds.extend([
@@ -1287,7 +1302,7 @@ def stage_vendor(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
                 "set_inode_field etc/init/hdf_devhost.cfg uid 0",
                 "set_inode_field etc/init/hdf_devhost.cfg gid 0",
             ])
-            print("  [bt] Disabled mount sandbox for blue_host in vendor/etc/init/hdf_devhost.cfg")
+            print("  [hdf] Patched vendor/etc/init/hdf_devhost.cfg (blue_host sandbox=0, audio_host caps+=SYS_NICE)")
 
     # Overlay QXS-W20 split SELinux CIL policy + prebuild_sepolicy into vendor/etc/selinux
     # Also apply verified device-specific vendor ELF patches for any target not replaced by a rebuilt overlay.
