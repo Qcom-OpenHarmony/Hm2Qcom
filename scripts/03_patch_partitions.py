@@ -989,6 +989,7 @@ def stage_vendor(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
     overlaid_vendor_libs: set[str] = set()
     vendor_lib_overlays = (
         ("vendor/lib64/libdisplay_composer_vendor.z.so", "lib64/libdisplay_composer_vendor.z.so"),
+        ("vendor/lib64/libsm8850_sensor_vdi_impl.z.so", "lib64/libhdi_sensor_impl.z.so"),
         ("vendor/lib64/libsm8850_sensor_vdi_impl.z.so", "lib64/libsm8850_sensor_vdi_impl.z.so"),
         ("vendor/lib64/libbt_vendor.z.so", "lib64/chipset-sdk/libbt_vendor.z.so"),
     )
