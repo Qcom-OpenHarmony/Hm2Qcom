@@ -257,6 +257,30 @@ def hardlink_stage(src: Path, dst: Path) -> None:
     subprocess.check_call(["cp", "-al", str(src), str(dst)])
 
 
+def resolve_overlay(root: Path, profile: dict, rel: str, *, fallback_root: bool = True) -> Path | None:
+    dev_overlays = root / profile.get("overlays_dir", "overlays")
+    cand = dev_overlays / rel
+    if cand.is_file():
+        return cand
+    if fallback_root:
+        fb = root / "overlays" / rel
+        if fb.is_file():
+            return fb
+    return None
+
+
+def resolve_src(root: Path, profile: dict, rel: str, *, fallback_root: bool = True) -> Path | None:
+    dev_src = root / profile.get("src_dir", "src")
+    cand = dev_src / rel
+    if cand.is_file():
+        return cand
+    if fallback_root:
+        fb = root / "src" / rel
+        if fb.is_file():
+            return fb
+    return None
+
+
 def stage_system(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
     print("=== [1/5] Staging & patching system (EROFS workspace) ===")
     features = profile.get("features", {})
@@ -563,16 +587,16 @@ def stage_system(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
             ),
         )
         for src_rel, dst_rel, mode in gunyah_overlays:
-            src_p = overlays_dir / src_rel
-            if src_p.is_file():
+            src_p = resolve_overlay(root, profile, src_rel)
+            if src_p is not None:
                 dst_p = sys_dir / dst_rel
                 unlink_and_copy(src_p, dst_p, mode=mode)
                 print(f"  [gunyah] Installed /system/{dst_rel} ({src_p.stat().st_size} B)")
 
         # Symlink oetool_gunyah.iso -> /sys_prod/opt/virt_service/oetool_gunyah.iso so system.img
         # stays within its preserved HVB image length while stratovirt opens the canonical /system path.
-        oetool_src = overlays_dir / "system/opt/virt_service/virtualized_hwf/oetool_gunyah.iso"
-        if oetool_src.is_file():
+        oetool_src = resolve_overlay(root, profile, "system/opt/virt_service/virtualized_hwf/oetool_gunyah.iso")
+        if oetool_src is not None:
             dst_link = sys_dir / "opt/virt_service/virtualized_hwf/oetool_gunyah.iso"
             if dst_link.exists() or dst_link.is_symlink():
                 dst_link.unlink()
@@ -612,8 +636,9 @@ def stage_system(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
     print("  [OK] system staged & patched")
 
 
-def stage_sys_prod(root: Path, cfg: dict, brand_mode: str, strip_ai_model: bool) -> None:
+def stage_sys_prod(root: Path, cfg: dict, profile: dict, brand_mode: str, strip_ai_model: bool) -> None:
     print("=== [2/5] Staging & patching sys_prod (preserving all content by default) ===")
+    features = profile.get("features", {})
     src_ws = root / "work/qxs_fs/sys_prod"
     dst_ws = root / "staging/sys_prod"
     hardlink_stage(src_ws, dst_ws)
@@ -695,24 +720,21 @@ def stage_sys_prod(root: Path, cfg: dict, brand_mode: str, strip_ai_model: bool)
         )
         unlink_and_write(sp_bat_cfg, btxt)
 
-    # Replace HGM (144Hz IPS LCD non-LTPO) & display_manager_config (3392x2400 dpi=320)
-    unlink_and_copy(
-        root / "overlays/sys_prod/hgm_policy_config.xml",
-        sp_dir / "etc/graphic/hgm_policy_config.xml",
-        mode=0o644,
-    )
-    unlink_and_copy(
-        root / "overlays/sys_prod/display_manager_config.xml",
-        sp_dir / "etc/window/resources/display_manager_config.xml",
-        mode=0o644,
-    )
+    # Replace HGM & display_manager_config from device overlay (falling back to root overlay)
+    hgm_src = resolve_overlay(root, profile, "sys_prod/hgm_policy_config.xml")
+    if hgm_src is not None:
+        unlink_and_copy(hgm_src, sp_dir / "etc/graphic/hgm_policy_config.xml", mode=0o644)
+    dm_src = resolve_overlay(root, profile, "sys_prod/display_manager_config.xml")
+    if dm_src is not None:
+        unlink_and_copy(dm_src, sp_dir / "etc/window/resources/display_manager_config.xml", mode=0o644)
 
     # Install Gunyah clean-install OETool ISO into /sys_prod/opt/virt_service/oetool_gunyah.iso
-    oetool_src = root / "overlays/system/opt/virt_service/virtualized_hwf/oetool_gunyah.iso"
-    if oetool_src.is_file():
-        dst_iso = sp_dir / "opt/virt_service/oetool_gunyah.iso"
-        unlink_and_copy(oetool_src, dst_iso, mode=0o644)
-        print(f"  [gunyah] Installed /sys_prod/opt/virt_service/oetool_gunyah.iso ({oetool_src.stat().st_size} B)")
+    if features.get("gunyah_vm", False):
+        oetool_src = resolve_overlay(root, profile, "system/opt/virt_service/virtualized_hwf/oetool_gunyah.iso")
+        if oetool_src is not None:
+            dst_iso = sp_dir / "opt/virt_service/oetool_gunyah.iso"
+            unlink_and_copy(oetool_src, dst_iso, mode=0o644)
+            print(f"  [gunyah] Installed /sys_prod/opt/virt_service/oetool_gunyah.iso ({oetool_src.stat().st_size} B)")
 
     # Prepare file_contexts with /sys_prod prefix for mkfs.erofs --mount-point=/sys_prod
     raw_fc = dst_ws / "config/sys_prod_file_contexts"
@@ -774,9 +796,11 @@ def stage_preload(root: Path, keep_preload: bool) -> None:
 
 def stage_vendor(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
     device_id = profile["id"]
+    features = profile.get("features", {})
     work_subdir = profile.get("work_subdir", "pad3pro_baseline")
+    work_base = root / "work" / work_subdir
     print(f"=== [4/5] Staging & patching {device_id} OH baseline vendor.img ===")
-    p3p_vendor = root / "work" / work_subdir / "vendor.img"
+    p3p_vendor = work_base / "vendor.img"
     qxs_selinux = root / "work/qxs_fs/vendor/vendor/etc/selinux"
     dst_dir = root / "staging/vendor"
     dst_dir.mkdir(parents=True, exist_ok=True)
@@ -799,16 +823,17 @@ def stage_vendor(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
 
-    # Prefer rebuilt NV12/YUV-capable Turnip ICD if present in work/pad3pro_baseline/
-    custom_turnip = root / "work/pad3pro_baseline/libvulkan_freedreno.so"
+    # Prefer rebuilt NV12/YUV-capable Turnip ICD if present in work/<work_subdir>/
+    custom_turnip = work_base / "libvulkan_freedreno.so"
     if custom_turnip.is_file():
         shutil.copy2(custom_turnip, tmp_gpu / "libvulkan_freedreno.so")
         t_sha = hashlib.sha256(custom_turnip.read_bytes()).hexdigest()[:12]
         print(f"  [turnip] Using custom libvulkan_freedreno.so ({custom_turnip.stat().st_size} B, sha256={t_sha})")
 
-    # Generate product_pad3pro.para
+    # Generate product_<hw>.para
     tgt = cfg["target"]
-    prod_para = dst_dir / "product_pad3pro.para"
+    hw = tgt["hardware"]
+    prod_para = dst_dir / f"product_{hw}.para"
     if brand_mode == "oneplus":
         para_txt = (
             f"const.product.brand={tgt['brand']}\n"
@@ -846,22 +871,26 @@ def stage_vendor(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
         print(f"  [build] {out_path.name} ({out_path.stat().st_size} B)")
 
     tee_bin = dst_dir / "tee_unavailable"
-    tee_src = root / "src/tee_unavailable.c"
-    if tee_src.is_file():
+    tee_src = resolve_src(root, profile, "tee_unavailable.c")
+    if tee_src is not None:
         build_static_aarch64(tee_src, tee_bin, werror=True)
 
-    wowlan_bin = dst_dir / "pad3pro_wowlan"
-    wowlan_src = root / "src/pad3pro_wowlan.c"
-    if wowlan_src.is_file():
+    wowlan_bin = dst_dir / f"{hw}_wowlan"
+    wowlan_src = resolve_src(root, profile, f"{hw}_wowlan.c", fallback_root=(hw == "pad3pro"))
+    if wowlan_src is not None:
         build_static_aarch64(wowlan_src, wowlan_bin, werror=False)
 
-    tablet_sw_bin = dst_dir / "pad3pro_tablet_sw"
-    tablet_sw_src = root / "src/pad3pro_tablet_sw.c"
-    if tablet_sw_src.is_file():
+    tablet_sw_bin = dst_dir / f"{hw}_tablet_sw"
+    tablet_sw_src = (
+        resolve_src(root, profile, f"{hw}_tablet_sw.c", fallback_root=(hw == "pad3pro"))
+        if features.get("tablet_sw", False)
+        else None
+    )
+    if tablet_sw_src is not None:
         build_static_aarch64(tablet_sw_src, tablet_sw_bin, werror=True)
 
-    # Deterministic 64-hex UDID derived from Pad 3 Pro serial
-    udid = hashlib.sha256(f"pad3pro:{tgt['serial']}".encode()).hexdigest().upper()
+    # Deterministic 64-hex UDID derived from device serial
+    udid = hashlib.sha256(f"{hw}:{tgt['serial']}".encode()).hexdigest().upper()
     para_txt += (
         f"const.product.udid={udid}\n"
         "const.cust.devmodel=QXS-W20\n"
@@ -880,55 +909,47 @@ def stage_vendor(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
     )
     unlink_and_write(prod_para, para_txt)
 
-    huks_engine_src = root / "work/pad3pro_baseline/libhuks_engine_core_standard.z.so"
-    cmds = [
-        # Board configs
-        "rm etc/fstab.pad3pro",
-        f"write {root / 'overlays/vendor/fstab.pad3pro'} etc/fstab.pad3pro",
-        "set_inode_field etc/fstab.pad3pro mode 0100644",
-        "rm etc/init.pad3pro.cfg",
-        f"write {root / 'overlays/vendor/init.pad3pro.cfg'} etc/init.pad3pro.cfg",
-        "set_inode_field etc/init.pad3pro.cfg mode 0100644",
-        "rm etc/init.pad3pro.usb.cfg",
-        f"write {root / 'overlays/vendor/init.pad3pro.usb.cfg'} etc/init.pad3pro.usb.cfg",
-        "set_inode_field etc/init.pad3pro.usb.cfg mode 0100644",
-        "rm etc/init/tee_unavailable.cfg",
-        f"write {root / 'overlays/vendor/tee_unavailable.cfg'} etc/init/tee_unavailable.cfg",
-        "set_inode_field etc/init/tee_unavailable.cfg mode 0100644",
-        "rm bin/tee_unavailable",
-        f"write {tee_bin} bin/tee_unavailable",
-        "set_inode_field bin/tee_unavailable mode 0100755",
-        "set_inode_field bin/tee_unavailable uid 0",
-        "set_inode_field bin/tee_unavailable gid 2000",
-        "rm bin/pad3pro_wowlan",
-        f"write {wowlan_bin} bin/pad3pro_wowlan",
-        "set_inode_field bin/pad3pro_wowlan mode 0100755",
-        "set_inode_field bin/pad3pro_wowlan uid 0",
-        "set_inode_field bin/pad3pro_wowlan gid 2000",
-        "rm bin/pad3pro_tablet_sw",
-        f"write {tablet_sw_bin} bin/pad3pro_tablet_sw",
-        "set_inode_field bin/pad3pro_tablet_sw mode 0100755",
-        "set_inode_field bin/pad3pro_tablet_sw uid 0",
-        "set_inode_field bin/pad3pro_tablet_sw gid 2000",
-        "rm etc/param/product_pad3pro.para",
-        f"write {prod_para} etc/param/product_pad3pro.para",
-        "set_inode_field etc/param/product_pad3pro.para mode 0100644",
-        # Battery split config exposing charge_scene.charger_type -> /data/service/el0/battery/charger_type
-        # so SceneBoard BatteryModel::getBatteryConfig("charger_type") gets fast-charge state.
-        "mkdir etc/battery",
-        "rm etc/battery/battery_config.json",
-        f"write {root / 'overlays/vendor/battery_config.json'} etc/battery/battery_config.json",
-        "set_inode_field etc/battery/battery_config.json mode 0100644",
-        # Also place pure-SW HUKS core engine in /vendor/lib64/passthrough/ (matches Hm2Cix)
-        "rm lib64/passthrough/libhuks_engine_core_standard.z.so",
-        f"write {huks_engine_src} lib64/passthrough/libhuks_engine_core_standard.z.so",
-        "set_inode_field lib64/passthrough/libhuks_engine_core_standard.z.so mode 0100644",
-        # Vulkan ICD JSON pointing to /vendor/lib64/passthrough/libvulkan_freedreno.so
-        "mkdir etc/vulkan",
-        "mkdir etc/vulkan/icd.d",
-        "rm etc/vulkan/icd.d/freedreno_icd.aarch64.json",
-        f"write {root / 'overlays/vendor/freedreno_icd.aarch64.json'} etc/vulkan/icd.d/freedreno_icd.aarch64.json",
-        "set_inode_field etc/vulkan/icd.d/freedreno_icd.aarch64.json mode 0100644",
+    huks_engine_src = work_base / "libhuks_engine_core_standard.z.so"
+    cmds: list[str] = []
+
+    def add_vendor_file(src_p: Path | None, dst_rel: str, mode: str = "0100644", gid: int | None = None) -> None:
+        if src_p is None or not src_p.is_file():
+            return
+        cmds.extend([
+            f"rm {dst_rel}",
+            f"write {src_p} {dst_rel}",
+            f"set_inode_field {dst_rel} mode {mode}",
+        ])
+        if gid is not None:
+            cmds.extend([
+                f"set_inode_field {dst_rel} uid 0",
+                f"set_inode_field {dst_rel} gid {gid}",
+            ])
+
+    # Board configs (device overlay first; shared configs fall back to root overlays/)
+    add_vendor_file(resolve_overlay(root, profile, f"vendor/fstab.{hw}", fallback_root=(hw == "pad3pro")), f"etc/fstab.{hw}")
+    add_vendor_file(resolve_overlay(root, profile, f"vendor/init.{hw}.cfg", fallback_root=(hw == "pad3pro")), f"etc/init.{hw}.cfg")
+    add_vendor_file(resolve_overlay(root, profile, f"vendor/init.{hw}.usb.cfg", fallback_root=(hw == "pad3pro")), f"etc/init.{hw}.usb.cfg")
+    add_vendor_file(resolve_overlay(root, profile, "vendor/tee_unavailable.cfg"), "etc/init/tee_unavailable.cfg")
+    add_vendor_file(tee_bin if tee_src else None, "bin/tee_unavailable", mode="0100755", gid=2000)
+    add_vendor_file(wowlan_bin if wowlan_src else None, f"bin/{hw}_wowlan", mode="0100755", gid=2000)
+    add_vendor_file(tablet_sw_bin if tablet_sw_src else None, f"bin/{hw}_tablet_sw", mode="0100755", gid=2000)
+    add_vendor_file(prod_para, f"etc/param/product_{hw}.para")
+
+    # Battery split config exposing charge_scene.charger_type -> /data/service/el0/battery/charger_type
+    bat_cfg_ovl = resolve_overlay(root, profile, "vendor/battery_config.json")
+    if bat_cfg_ovl is not None:
+        cmds.append("mkdir etc/battery")
+        add_vendor_file(bat_cfg_ovl, "etc/battery/battery_config.json")
+
+    # Pure-SW HUKS core engine + Vulkan ICD JSON + passthrough GPU drivers
+    add_vendor_file(huks_engine_src, "lib64/passthrough/libhuks_engine_core_standard.z.so")
+    vk_icd_ovl = resolve_overlay(root, profile, "vendor/freedreno_icd.aarch64.json")
+    if vk_icd_ovl is not None:
+        cmds.extend(["mkdir etc/vulkan", "mkdir etc/vulkan/icd.d"])
+        add_vendor_file(vk_icd_ovl, "etc/vulkan/icd.d/freedreno_icd.aarch64.json")
+
+    cmds.extend([
         # Passthrough GPU drivers (matching QXS musl passthrough namespace)
         "rm lib64/libvulkan_freedreno.so",
         f"write {tmp_gpu / 'libvulkan_freedreno.so'} lib64/libvulkan_freedreno.so",
@@ -949,10 +970,10 @@ def stage_vendor(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
         # OMX symlink in /vendor/lib64/
         "rm lib64/libOMX_Core.z.so",
         "symlink lib64/libOMX_Core.z.so chipset-sdk/libOMX_Core.z.so",
-    ]
+    ])
 
-    # Prefer rebuilt SM8850 V4L2 OMX core (NV12+SwapUV for broken Iris4 NV21 + low-latency controls)
-    custom_omx = root / "work/pad3pro_baseline/libOMX_Core.z.so"
+    # Prefer rebuilt V4L2 OMX core if present in work/<work_subdir>/
+    custom_omx = work_base / "libOMX_Core.z.so"
     if custom_omx.is_file():
         cmds.extend([
             "rm lib64/chipset-sdk/libOMX_Core.z.so",
@@ -964,18 +985,16 @@ def stage_vendor(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
         o_sha = hashlib.sha256(custom_omx.read_bytes()).hexdigest()[:12]
         print(f"  [omx] Using custom libOMX_Core.z.so ({custom_omx.stat().st_size} B, sha256={o_sha})")
 
-    # Prefer rebuilt SM8850 vendor HAL libraries from overlays/vendor/lib64/ (includes
-    # ac7a4d8 S3 CRTC ACTIVE=0/1 + 16-bit backlight + DP hotplug unlock, ADSP SEE NO_WAKEUP,
-    # and resilient Brahma BT HCI reconnect).
+    # Device-scoped vendor HAL library overlays (never fall back to another device's vendor .so)
     overlaid_vendor_libs: set[str] = set()
     vendor_lib_overlays = (
-        ("overlays/vendor/lib64/libdisplay_composer_vendor.z.so", "lib64/libdisplay_composer_vendor.z.so"),
-        ("overlays/vendor/lib64/libsm8850_sensor_vdi_impl.z.so", "lib64/libsm8850_sensor_vdi_impl.z.so"),
-        ("overlays/vendor/lib64/libbt_vendor.z.so", "lib64/chipset-sdk/libbt_vendor.z.so"),
+        ("vendor/lib64/libdisplay_composer_vendor.z.so", "lib64/libdisplay_composer_vendor.z.so"),
+        ("vendor/lib64/libsm8850_sensor_vdi_impl.z.so", "lib64/libsm8850_sensor_vdi_impl.z.so"),
+        ("vendor/lib64/libbt_vendor.z.so", "lib64/chipset-sdk/libbt_vendor.z.so"),
     )
     for src_rel, dst_rel in vendor_lib_overlays:
-        src_p = root / src_rel
-        if src_p.is_file():
+        src_p = resolve_overlay(root, profile, src_rel, fallback_root=False)
+        if src_p is not None:
             cmds.extend([
                 f"rm {dst_rel}",
                 f"write {src_p} {dst_rel}",
@@ -1053,9 +1072,10 @@ def stage_vendor(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
     print(f"  [OK] vendor_hm.img staged ({dst_img.stat().st_size / (1024*1024):.1f} MiB)")
 
 
-def stage_ramdisk(root: Path) -> None:
-    print("=== [5/5] Staging Pad 3 Pro ramdisk (hm2qcom_early_init + HMOS mountpoints) ===")
-    rd_lz4 = root / "work/pad3pro_baseline/ramdisk.lz4"
+def stage_ramdisk(root: Path, profile: dict) -> None:
+    work_subdir = profile.get("work_subdir", "pad3pro_baseline")
+    print(f"=== [5/5] Staging {profile['id']} ramdisk (hm2qcom_early_init + HMOS mountpoints) ===")
+    rd_lz4 = root / "work" / work_subdir / "ramdisk.lz4"
     rd_dir = root / "staging/ramdisk_tree"
     if rd_dir.exists():
         shutil.rmtree(rd_dir)
@@ -1067,10 +1087,12 @@ def stage_ramdisk(root: Path) -> None:
     rc2 = p2.wait()
     rc1 = p1.wait()
     if rc1 != 0 or rc2 != 0:
-        raise RuntimeError(f"Failed unpacking Pad3Pro ramdisk.lz4 (lz4={rc1}, cpio={rc2})")
+        raise RuntimeError(f"Failed unpacking {work_subdir}/ramdisk.lz4 (lz4={rc1}, cpio={rc2})")
 
-    # Compile static aarch64 hm2qcom_early_init (native erofs + ext4 + SM8850 GKI + Android LP super)
-    early_src = root / "src/hm2qcom_early_init.c"
+    # Compile static aarch64 hm2qcom_early_init (native erofs + ext4 + Android LP super)
+    early_src = resolve_src(root, profile, "hm2qcom_early_init.c")
+    if early_src is None:
+        raise FileNotFoundError("Missing hm2qcom_early_init.c in device or root src/")
     early_dst = rd_dir / "bin/init_early"
     zig = shutil.which("zig")
     musl_gcc = shutil.which("aarch64-linux-musl-gcc")
@@ -1098,7 +1120,9 @@ def stage_ramdisk(root: Path) -> None:
         (rd_dir / mp).mkdir(parents=True, exist_ok=True)
 
     # Install updated fstab.required (erofs + ext4)
-    unlink_and_copy(root / "overlays/ramdisk/fstab.required", rd_dir / "etc/fstab.required", mode=0o644)
+    fstab_req = resolve_overlay(root, profile, "ramdisk/fstab.required")
+    if fstab_req is not None:
+        unlink_and_copy(fstab_req, rd_dir / "etc/fstab.required", mode=0o644)
 
     # Sync patched musl namespace configs from staged system
     for ini in (root / "staging/system/system/system/etc").glob("ld-musl-namespace-aarch64*.ini"):
@@ -1140,10 +1164,10 @@ def main() -> int:
     print(f"=== Features: {feat_summary} ===")
 
     stage_system(root, cfg, profile, brand_mode)
-    stage_sys_prod(root, cfg, brand_mode, args.strip_ai_model)
+    stage_sys_prod(root, cfg, profile, brand_mode, args.strip_ai_model)
     stage_preload(root, args.keep_preload)
     stage_vendor(root, cfg, profile, brand_mode)
-    stage_ramdisk(root)
+    stage_ramdisk(root, profile)
     print("=== All partitions staged & patched cleanly ===")
     return 0
 
