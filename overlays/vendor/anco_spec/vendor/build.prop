@@ -1,0 +1,13 @@
+# AnCo vendor overlay build.prop for OnePlus Pad 3 Pro (SM8850 / Adreno 840)
+ro.vendor.build.security_patch=2026-12-01
+ro.zygote=zygote64_32
+ro.board.platform=canoe
+ro.hardware.egl=adreno
+ro.hardware.vulkan=adreno
+ro.hardware.power=donghu
+ro.hardware.hwcomposer=donghu
+ro.hwui.use_vulkan=false
+debug.hwui.renderer=skiagl
+debug.renderengine.backend=skiaglthreaded
+vendor.gralloc.enable_snapalloc=1
+vendor.gralloc.disable_ubwc=1

@@ -120,6 +120,22 @@ COMMON_SYSTEM_BINARY_PATCHES = (
             ),
         ),
     ),
+    (
+        "lib/virt_service/rgm_engine/isula/lib/liblxc.so.1",
+        "e18bc05af408fd023efd38ddb95d4e715eff7a4efbdde8e913341fef94039f32",
+        # Patch LXC cgroup2 magic check (0x63677270 CGROUP2_SUPER_MAGIC -> 0x0027e0eb CGROUP_SUPER_MAGIC)
+        # so isula/LXC accepts Linux GKI 6.12 cgroup v1 hierarchy when booting AnCo (DroidTong) container.
+        (
+            (0xC7434, "094e8e52e96cac72", "691d9c52e904a072"),
+            (0xC7544, "094e8e52e96cac72", "691d9c52e904a072"),
+        ),
+    ),
+    (
+        "bin/virt_service/rgm_engine/isula/bin/lxc-start",
+        "1c0ba55159ba988c10ee5dc1588a1a6e8b42a2137df6cefab4037d0853436137",
+        # Same cgroup2 -> cgroup1 magic check patch in lxc-start for AnCo container boot.
+        ((0xC1D40, "094e8e52e96cac72", "691d9c52e904a072"),),
+    ),
 )
 
 # Feature-gated QXS-W20 system binary patches, enabled per device in devices/<id>/device.json
@@ -281,6 +297,18 @@ def resolve_overlay(root: Path, profile: dict, rel: str, *, fallback_root: bool 
     if fallback_root:
         fb = root / "overlays" / rel
         if fb.is_file():
+            return fb
+    return None
+
+
+def resolve_overlay_dir(root: Path, profile: dict, rel: str, *, fallback_root: bool = True) -> Path | None:
+    dev_overlays = root / profile.get("overlays_dir", "overlays")
+    cand = dev_overlays / rel
+    if cand.is_dir():
+        return cand
+    if fallback_root:
+        fb = root / "overlays" / rel
+        if fb.is_dir():
             return fb
     return None
 
@@ -655,6 +683,45 @@ def stage_system(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
         unlink_and_write(vm_mgr_cfg, json.dumps(vdata, indent=4, ensure_ascii=False) + "\n")
         print("  [gunyah] Patched /system/etc/init/vm_manager.cfg with Gunyah/TAP caps")
 
+    # 10e. AnCo (DroidTong) container: disable Kirin hardware keymaster forwarding & expose QTI GPU/DMA-BUF devices
+    p2p_cfg = sys_dir / "etc/param/param_to_prop.cfg"
+    if p2p_cfg.is_file():
+        p2p_txt = p2p_cfg.read_text(encoding="utf-8", errors="replace")
+        p2p_new = p2p_txt.replace(
+            "const.tee.hwkeymaster.enable=ro.tee.anco.hwkeymaster.enbale",
+            "# const.tee.hwkeymaster.enable=ro.tee.anco.hwkeymaster.enbale",
+        )
+        if p2p_new != p2p_txt:
+            unlink_and_write(p2p_cfg, p2p_new)
+            print("  [anco] Disabled hwkeymaster prop forwarding in /system/etc/param/param_to_prop.cfg")
+
+    sc_cfg = sys_dir / "etc/virt_service/rgm_engine/isula/etc/default/isulad/systemcontainer_config.json"
+    if sc_cfg.is_file():
+        sc_data = json.loads(sc_cfg.read_text(encoding="utf-8"))
+        mounts = sc_data.setdefault("mounts", [])
+        existing_dests = {m.get("destination") for m in mounts}
+        for dev_path in ("/dev/kgsl-3d0", "/dev/dri"):
+            if dev_path not in existing_dests:
+                mounts.append({
+                    "destination": dev_path,
+                    "type": "bind",
+                    "source": dev_path,
+                    "options": ["rbind", "rprivate"],
+                })
+        devices = sc_data.setdefault("linux", {}).setdefault("resources", {}).setdefault("devices", [])
+        existing_majors = {(d.get("type"), d.get("major")) for d in devices}
+        for maj in (477, 226, 249):  # kgsl-3d0, dri, dma_heap
+            if ("c", maj) not in existing_majors:
+                devices.append({
+                    "allow": True,
+                    "type": "c",
+                    "major": maj,
+                    "minor": -1,
+                    "access": "rwm",
+                })
+        unlink_and_write(sc_cfg, json.dumps(sc_data, indent=4, ensure_ascii=False) + "\n")
+        print("  [anco] Patched systemcontainer_config.json with /dev/kgsl-3d0, /dev/dri, and dma_heap cgroup access")
+
     # 11. Rewrite system_fs_options paths to absolute staging paths for haucet erofs repack
     opts_p = dst_ws / "config/system_fs_options"
     if opts_p.is_file():
@@ -838,9 +905,18 @@ def stage_vendor(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
     dst_img = dst_dir / "vendor_hm.img"
     shutil.copy2(p3p_vendor, dst_img)
 
-    # Expand +32 MiB for QXS SELinux CIL policies + passthrough GPU copies
+    # Expand +32 MiB for QXS SELinux CIL policies + passthrough GPU copies, plus space for anco_spec/vendor if present
+    anco_spec_dir = resolve_overlay_dir(root, profile, "vendor/anco_spec/vendor", fallback_root=(device_id == "opd2513"))
+    anco_spec_bytes = 0
+    if anco_spec_dir is not None and anco_spec_dir.is_dir():
+        for dp, _, fns in os.walk(anco_spec_dir):
+            for fn in fns:
+                fp = Path(dp) / fn
+                if not fp.is_symlink():
+                    anco_spec_bytes += fp.stat().st_size
+    extra_mib = 32 + ((anco_spec_bytes + 24 * 1024 * 1024) // (1024 * 1024) if anco_spec_bytes else 0)
     cur = dst_img.stat().st_size
-    new_sz = ((cur + 32 * 1024 * 1024 + 4095) // 4096) * 4096
+    new_sz = ((cur + extra_mib * 1024 * 1024 + 4095) // 4096) * 4096
     os.truncate(dst_img, new_sz)
     subprocess.run(["e2fsck", "-fy", str(dst_img)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     subprocess.check_call(["resize2fs", str(dst_img)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -926,6 +1002,19 @@ def stage_vendor(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
     if adsp_boot_src is not None:
         build_static_aarch64(adsp_boot_src, adsp_boot_bin, werror=True)
 
+    # Compile QTI SnapAlloc -> OHOS BufferHandle converter (libgralloc_priv.z.so) for AnCo SurfaceDelegator
+    gralloc_priv_so = dst_dir / "libgralloc_priv.z.so"
+    gralloc_priv_src = resolve_src(root, profile, "libgralloc_priv.c")
+    if gralloc_priv_src is not None:
+        so_flags = ["-shared", "-fPIC", "-Os", "-s", "-Wall", "-Wextra", "-Werror"]
+        if musl_gcc:
+            subprocess.check_call([musl_gcc, *so_flags, "-o", str(gralloc_priv_so), str(gralloc_priv_src)])
+        elif zig:
+            subprocess.check_call([zig, "cc", "-target", "aarch64-linux-musl", *so_flags, "-o", str(gralloc_priv_so), str(gralloc_priv_src)])
+        else:
+            raise RuntimeError("Need aarch64-linux-musl-gcc or zig to build libgralloc_priv.z.so")
+        print(f"  [build] {gralloc_priv_so.name} ({gralloc_priv_so.stat().st_size} B)")
+
     # Deterministic 64-hex UDID derived from device serial
     udid = hashlib.sha256(f"{hw}:{tgt['serial']}".encode()).hexdigest().upper()
     para_txt += (
@@ -980,8 +1069,10 @@ def stage_vendor(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
         cmds.append("mkdir etc/battery")
         add_vendor_file(bat_cfg_ovl, "etc/battery/battery_config.json")
 
-    # Pure-SW HUKS core engine + Vulkan ICD JSON + passthrough GPU drivers
+    # Pure-SW HUKS core engine + QTI AnCo gralloc_priv converter + Vulkan ICD JSON + passthrough GPU drivers
     add_vendor_file(huks_engine_src, "lib64/passthrough/libhuks_engine_core_standard.z.so")
+    if gralloc_priv_src is not None:
+        add_vendor_file(gralloc_priv_so, "lib64/passthrough/libgralloc_priv.z.so")
     vk_icd_ovl = resolve_overlay(root, profile, "vendor/freedreno_icd.aarch64.json")
     if vk_icd_ovl is not None:
         cmds.extend(["mkdir etc/vulkan", "mkdir etc/vulkan/icd.d"])
@@ -1212,6 +1303,34 @@ def stage_vendor(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
                 cmds.append(f"set_inode_field etc/selinux/{rel_f} mode 0100644")
                 cmds.append(f"set_inode_field etc/selinux/{rel_f} uid 0")
                 cmds.append(f"set_inode_field etc/selinux/{rel_f} gid 0")
+
+    # Install AnCo (DroidTong) /vendor/anco_spec/vendor overlay (Adreno 840 EGL/GLES/Vulkan + QTI SnapAlloc)
+    if anco_spec_dir is not None and anco_spec_dir.is_dir():
+        cmds.extend(["mkdir anco_spec", "mkdir anco_spec/vendor"])
+        anco_file_count = 0
+        for dirpath, dirnames, filenames in os.walk(anco_spec_dir):
+            dirnames.sort()
+            filenames.sort()
+            rel_d = Path(dirpath).relative_to(anco_spec_dir)
+            if str(rel_d) != ".":
+                cmds.append(f"mkdir anco_spec/vendor/{rel_d.as_posix()}")
+            for fn in filenames:
+                src_f = Path(dirpath) / fn
+                rel_f = (rel_d / fn).as_posix() if str(rel_d) != "." else fn
+                dst_rel = f"anco_spec/vendor/{rel_f}"
+                cmds.append(f"rm {dst_rel}")
+                if src_f.is_symlink():
+                    cmds.append(f"symlink {dst_rel} {os.readlink(src_f)}")
+                else:
+                    is_bin = rel_f.startswith("bin/")
+                    mode = "0100755" if is_bin else "0100644"
+                    gid = 2000 if is_bin else 0
+                    cmds.append(f"write {src_f} {dst_rel}")
+                    cmds.append(f"set_inode_field {dst_rel} mode {mode}")
+                    cmds.append(f"set_inode_field {dst_rel} uid 0")
+                    cmds.append(f"set_inode_field {dst_rel} gid {gid}")
+                anco_file_count += 1
+        print(f"  [anco] Queued {anco_file_count} files into /vendor/anco_spec/vendor/ ({anco_spec_bytes / (1024*1024):.1f} MiB)")
 
     cmd_file = dst_dir / "vendor_debugfs.cmd"
     unlink_and_write(cmd_file, "\n".join(cmds) + "\n")
