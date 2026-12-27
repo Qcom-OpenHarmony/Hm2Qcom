@@ -673,6 +673,7 @@ def stage_sys_prod(root: Path, cfg: dict, profile: dict, brand_mode: str, strip_
         "const.wifi.hw_fastsleeplevel": "0",
         "const.wifi.hw_mss_enable": "false",
         "const.wifi.hw_witas_enable": "0",
+        "const.settings.processor_info_display": tgt["processor"],
     }
     if brand_mode == "oneplus":
         base_updates.update({
@@ -683,7 +684,6 @@ def stage_sys_prod(root: Path, cfg: dict, profile: dict, brand_mode: str, strip_
             "const.software.model": tgt["model"],
             "const.build.product": tgt["hardware"],
             "const.product.hardwareversion": tgt["model"],
-            "const.settings.processor_info_display": tgt["processor"],
         })
 
     # Clone hw_oem/QXS-W20 -> hw_oem/<model> (e.g. OPD2513) so HarmonyOS cust layer
@@ -853,6 +853,7 @@ def stage_vendor(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
             "const.product.model=QXS-W20\n"
             "const.software.model=QXS-W20\n"
             "const.product.hardwareversion=SP1QXSM\n"
+            f"const.settings.processor_info_display={tgt['processor']}\n"
         )
     # Compile fast-negative TEE responder (tee_unavailable) & WoWLAN daemon (pad3pro_wowlan)
     zig = shutil.which("zig")
@@ -1006,6 +1007,52 @@ def stage_vendor(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
             overlaid_vendor_libs.add(dst_rel)
             sha = hashlib.sha256(src_p.read_bytes()).hexdigest()[:12]
             print(f"  [vendor-overlay] {dst_rel} ({src_p.stat().st_size} B, sha256={sha})")
+
+    # Replace OHOS7 A2DP audio HDI libraries with QXS-W20's pure-IPC versions so a2dp_host
+    # matches QXS libbtframework.z.so Cross-DSO CFI hashes (fixes a2dp_host SIGABRT on playback).
+    qxs_vlib = root / "work/qxs_fs/vendor/vendor/lib64"
+    for a2dp_lib in (
+        "libhdi_audio_bluetooth.z.so",
+        "libaudio_bluetooth_hdi_adapter_server.z.so",
+        "libhdi_audio_a2dp_server.z.so",
+        "libbluetooth_a2dp_stub_2.0.z.so",
+    ):
+        src_a2dp = qxs_vlib / a2dp_lib
+        if src_a2dp.is_file():
+            dst_rel = f"lib64/{a2dp_lib}"
+            cmds.extend([
+                f"rm {dst_rel}",
+                f"write {src_a2dp} {dst_rel}",
+                f"set_inode_field {dst_rel} mode 0100644",
+                f"set_inode_field {dst_rel} uid 0",
+                f"set_inode_field {dst_rel} gid 0",
+            ])
+            print(f"  [qxs-a2dp] Installed {dst_rel} ({src_a2dp.stat().st_size} B)")
+
+    # Disable mount sandbox for blue_host in vendor/etc/init/hdf_devhost.cfg so libbt_vendor.z.so
+    # can access /vendor/bt_firmware/image/ outside the chipset sandbox.
+    hdf_cfg_tmp = dst_dir / "hdf_devhost.cfg"
+    subprocess.run(
+        ["debugfs", "-R", f"dump etc/init/hdf_devhost.cfg {hdf_cfg_tmp}", str(dst_img)],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    if hdf_cfg_tmp.is_file():
+        hdf_data = json.loads(hdf_cfg_tmp.read_text(encoding="utf-8"))
+        changed_hdf = False
+        for svc in hdf_data.get("services", []):
+            if svc.get("name") == "blue_host" and svc.get("sandbox") != 0:
+                svc["sandbox"] = 0
+                changed_hdf = True
+        if changed_hdf:
+            unlink_and_write(hdf_cfg_tmp, json.dumps(hdf_data, indent=4) + "\n")
+            cmds.extend([
+                "rm etc/init/hdf_devhost.cfg",
+                f"write {hdf_cfg_tmp} etc/init/hdf_devhost.cfg",
+                "set_inode_field etc/init/hdf_devhost.cfg mode 0100644",
+                "set_inode_field etc/init/hdf_devhost.cfg uid 0",
+                "set_inode_field etc/init/hdf_devhost.cfg gid 0",
+            ])
+            print("  [bt] Disabled mount sandbox for blue_host in vendor/etc/init/hdf_devhost.cfg")
 
     # Overlay QXS-W20 split SELinux CIL policy + prebuild_sepolicy into vendor/etc/selinux
     # Also apply verified device-specific vendor ELF patches for any target not replaced by a rebuilt overlay.
