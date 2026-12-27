@@ -1,0 +1,129 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!--
+  Hyper Graphic Manager (HGM) Dynamic Refresh Rate Policy for HarmonyOS 7.0 on OnePlus Pad Pro (OPD2404)
+  Panel: 12.1" 3000x2120 IPS LCD Video-mode (60 / 90 / 120 / 144Hz, non-LTPO DFPS)
+-->
+<HgmConfig version="1.0" xmlns:xi="http://www.w3.org/2001/XInclude">
+    <Param name="default_refreshrate_mode" value="-1"/>
+    <Param name="ability_enable" value="1"/>
+    <Param name="hover_frame_up_config" value="1"/>
+    <Param name="p3_node_count_config" value="1"/>
+    <Param name="is_covered_surface_close_p3_config" value="1"/>
+
+    <Params name="refresh_rate_4settings" type="padmode">
+        <Setting name="-1" id="-1"/>
+        <Setting name="60" id="1"/>
+        <Setting name="120" id="2"/>
+        <Setting name="144" id="3"/>
+    </Params>
+    <Params name="refresh_rate_4settings" type="pcmode">
+        <Setting name="-1" id="-1"/>
+        <Setting name="60" id="1"/>
+        <Setting name="120" id="2"/>
+        <Setting name="144" id="3"/>
+    </Params>
+    <Params name="refresh_rate_4settings">
+        <Setting name="-1" id="-1"/>
+        <Setting name="60" id="1"/>
+        <Setting name="120" id="2"/>
+        <Setting name="144" id="3"/>
+    </Params>
+
+    <Params name="refreshRate_strategy_config">
+        <Strategy name="1" min="60" max="60" dynamicMode="0" pointerMode="0" idleFps="60"/>
+        <Strategy name="2" min="120" max="120" dynamicMode="0" pointerMode="0" idleFps="120"/>
+        <Strategy name="3" min="144" max="144" dynamicMode="0" pointerMode="0" idleFps="144"/>
+        <Strategy name="4" min="60" max="120" dynamicMode="1" pointerMode="1" idleFps="60" upTimeOut="1500"/>
+        <Strategy name="5" min="60" max="144" dynamicMode="1" pointerMode="1" idleFps="60" upTimeOut="1500"/>
+        <Strategy name="6" min="60" max="90" dynamicMode="1" pointerMode="1" idleFps="60" upTimeOut="1500"/>
+        <Strategy name="7" min="30" max="60" dynamicMode="1" pointerMode="1" idleFps="60" upTimeOut="1000"/>
+    </Params>
+
+    <Params name="refreshRate_virtual_display_config" switch="1"/>
+    <Params name="safe_vote" switch="1"/>
+    <Params name="rs_video_frame_rate_vote_config" switch="1"/>
+
+    <Params name="screen_strategy_config">
+        <Strategy name="screen0_LTPO" type="LTPO-DEFAULT"/>
+        <Strategy name="screen0_LTPS" type="LTPO-DEFAULT"/>
+    </Params>
+
+    <Params name="screen_config" type="LTPO-DEFAULT">
+        <Category name="supported_mode">
+            <Mode name="default" value="-1 1 2 3"/>
+        </Category>
+
+        <Setting id="-1" strategy="4">
+            <Category name="LTPO_config">
+                <Ltpo name="switch" value="0"/>
+                <Ltpo name="maxTE" value="360"/>
+                <Ltpo name="maxTE144" value="432"/>
+                <Ltpo name="adaptiveSync" value="0"/>
+                <Ltpo name="vBlankIdleCorrectSwitch" value="0"/>
+                <Ltpo name="lowRateToHighQuickSwitch" value="1"/>
+            </Category>
+            <Category name="performance_config">
+                <Ltpo name="pluseNum" value="1"/>
+                <Ltpo name="piplineDelayModeEnable" value="1"/>
+            </Category>
+            <Category name="property_animation_dynamic_settings">
+                <DynamicSettings name="translate">
+                    <SpeedThresholds name="1" min="0" max="100" preferred_fps="60"/>
+                    <SpeedThresholds name="2" min="100" max="-1" preferred_fps="120"/>
+                </DynamicSettings>
+                <DynamicSettings name="scale">
+                    <SpeedThresholds name="1" min="0" max="100" preferred_fps="60"/>
+                    <SpeedThresholds name="2" min="100" max="-1" preferred_fps="120"/>
+                </DynamicSettings>
+                <DynamicSettings name="rotation">
+                    <SpeedThresholds name="1" min="0" max="-1" preferred_fps="120"/>
+                </DynamicSettings>
+            </Category>
+            <Category name="ace_scene_dynamic_settings">
+                <DynamicSettings name="scroller">
+                    <SpeedThresholds name="1" min="0" max="100" preferred_fps="60"/>
+                    <SpeedThresholds name="2" min="100" max="-1" preferred_fps="120"/>
+                </DynamicSettings>
+            </Category>
+        </Setting>
+
+        <Setting id="1" strategy="1">
+            <Category name="LTPO_config">
+                <Ltpo name="switch" value="0"/>
+                <Ltpo name="maxTE" value="360"/>
+                <Ltpo name="maxTE144" value="432"/>
+                <Ltpo name="adaptiveSync" value="0"/>
+            </Category>
+            <Category name="performance_config">
+                <Ltpo name="pluseNum" value="1"/>
+                <Ltpo name="piplineDelayModeEnable" value="1"/>
+            </Category>
+        </Setting>
+
+        <Setting id="2" strategy="2">
+            <Category name="LTPO_config">
+                <Ltpo name="switch" value="0"/>
+                <Ltpo name="maxTE" value="360"/>
+                <Ltpo name="maxTE144" value="432"/>
+                <Ltpo name="adaptiveSync" value="0"/>
+            </Category>
+            <Category name="performance_config">
+                <Ltpo name="pluseNum" value="1"/>
+                <Ltpo name="piplineDelayModeEnable" value="1"/>
+            </Category>
+        </Setting>
+
+        <Setting id="3" strategy="3">
+            <Category name="LTPO_config">
+                <Ltpo name="switch" value="0"/>
+                <Ltpo name="maxTE" value="432"/>
+                <Ltpo name="maxTE144" value="432"/>
+                <Ltpo name="adaptiveSync" value="0"/>
+            </Category>
+            <Category name="performance_config">
+                <Ltpo name="pluseNum" value="1"/>
+                <Ltpo name="piplineDelayModeEnable" value="1"/>
+            </Category>
+        </Setting>
+    </Params>
+</HgmConfig>

@@ -1,0 +1,15 @@
+# Full fstab for Commercial HarmonyOS 7.0 (QXS-W20) on OnePlus Pad Pro (OPD2404 / SM8650)
+#<src>                                  <mnt_point>            <type>  <mnt_flags and options>                  <fs_mgr_flags>
+/dev/block/mapper/system                /usr                   erofs   ro                                       wait,required
+/dev/block/mapper/vendor                /vendor                erofs   ro                                       wait,required
+/dev/block/mapper/sys_prod              /sys_prod              erofs   ro                                       wait,required
+/dev/block/mapper/chip_prod             /chip_prod             erofs   ro                                       wait,required
+/dev/block/mapper/cust                  /cust                  erofs   ro                                       wait
+/dev/block/mapper/version               /version               erofs   ro                                       wait
+/dev/block/mapper/preload               /preload               erofs   ro                                       wait
+/dev/block/mapper/patch_hw              /patch_hw              erofs   ro                                       wait
+/dev/block/mapper/anco_hmos             /anco_hmos             erofs   ro                                       wait
+/dev/block/mapper/vendor_dlkm           /vendor/dlkm           erofs   ro                                       wait
+/dev/block/mapper/system_dlkm           /system_dlkm           erofs   ro                                       wait
+/dev/block/by-name/userdata             /data                  f2fs    discard,noatime,nosuid,nodev             wait,check
+/dev/block/by-name/misc                 /misc                  none    none                                     wait,required
