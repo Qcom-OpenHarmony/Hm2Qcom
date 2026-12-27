@@ -42,10 +42,10 @@ int main(void) {
             char name_path[320], state_path[320], name[64];
             snprintf(name_path, sizeof(name_path), "/sys/class/remoteproc/%s/name", ent->d_name);
             if (read_line(name_path, name, sizeof(name)) == 0 &&
-                strcmp(name, "3000000.remoteproc-adsp") == 0) {
+                (strcmp(name, "3000000.remoteproc-adsp") == 0 ||
+                 strcmp(name, "32300000.remoteproc-cdsp") == 0)) {
                 snprintf(state_path, sizeof(state_path), "/sys/class/remoteproc/%s/state", ent->d_name);
                 (void)write_str(state_path, "start");
-                break;
             }
         }
         closedir(dir);
