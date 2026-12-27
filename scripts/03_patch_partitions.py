@@ -1009,25 +1009,91 @@ def stage_vendor(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
             print(f"  [vendor-overlay] {dst_rel} ({src_p.stat().st_size} B, sha256={sha})")
 
     # Replace OHOS7 A2DP audio HDI libraries with QXS-W20's pure-IPC versions so a2dp_host
-    # matches QXS libbtframework.z.so Cross-DSO CFI hashes (fixes a2dp_host SIGABRT on playback).
-    qxs_vlib = root / "work/qxs_fs/vendor/vendor/lib64"
-    for a2dp_lib in (
-        "libhdi_audio_bluetooth.z.so",
-        "libaudio_bluetooth_hdi_adapter_server.z.so",
-        "libhdi_audio_a2dp_server.z.so",
-        "libbluetooth_a2dp_stub_2.0.z.so",
+    # matches QXS libbtframework.z.so Cross-DSO CFI hashes and exposes bluetooth_audio_session_service.
+    qxs_v = root / "work/qxs_fs/vendor/vendor"
+    qxs_vlib = qxs_v / "lib64"
+    for a2dp_rel in (
+        "lib64/libhdi_audio_bluetooth.z.so",
+        "lib64/libaudio_bluetooth_hdi_adapter_server.z.so",
+        "lib64/libhdi_audio_a2dp_server.z.so",
+        "lib64/libbluetooth_a2dp_stub_2.0.z.so",
+        "lib64/libbluetooth_audio_session.z.so",
+        "lib64/libbluetooth_audio_session_service_2.0.z.so",
+        "lib64/libbluetooth_a2dp_hdi_driver.z.so",
+        "lib64/passthrough/libaudio_bluetooth_hdi_proxy_server.z.so",
     ):
-        src_a2dp = qxs_vlib / a2dp_lib
+        src_a2dp = qxs_v / a2dp_rel
         if src_a2dp.is_file():
-            dst_rel = f"lib64/{a2dp_lib}"
             cmds.extend([
-                f"rm {dst_rel}",
-                f"write {src_a2dp} {dst_rel}",
-                f"set_inode_field {dst_rel} mode 0100644",
-                f"set_inode_field {dst_rel} uid 0",
-                f"set_inode_field {dst_rel} gid 0",
+                f"rm {a2dp_rel}",
+                f"write {src_a2dp} {a2dp_rel}",
+                f"set_inode_field {a2dp_rel} mode 0100644",
+                f"set_inode_field {a2dp_rel} uid 0",
+                f"set_inode_field {a2dp_rel} gid 0",
             ])
-            print(f"  [qxs-a2dp] Installed {dst_rel} ({src_a2dp.stat().st_size} B)")
+            print(f"  [qxs-a2dp] Installed {a2dp_rel} ({src_a2dp.stat().st_size} B)")
+
+    a2dp_cfg_src = qxs_v / "etc/hdfconfig/a2dp_adapter_config.json"
+    if a2dp_cfg_src.is_file():
+        cmds.extend([
+            "rm etc/hdfconfig/a2dp_adapter_config.json",
+            f"write {a2dp_cfg_src} etc/hdfconfig/a2dp_adapter_config.json",
+            "set_inode_field etc/hdfconfig/a2dp_adapter_config.json mode 0100644",
+            "set_inode_field etc/hdfconfig/a2dp_adapter_config.json uid 0",
+            "set_inode_field etc/hdfconfig/a2dp_adapter_config.json gid 0",
+        ])
+        print(f"  [qxs-a2dp] Installed etc/hdfconfig/a2dp_adapter_config.json ({a2dp_cfg_src.stat().st_size} B)")
+
+    # Splice QXS bluetooth_audio_session_service into vendor/etc/hdfconfig/hdf_default.hcb
+    # (and chip_prod/etc/hdfconfig/hdf_default.hcb below) so a2dp_host launches both services.
+    qxs_hcb_p = root / "work/qxs_fs/chip_prod/chip_prod/etc/hdfconfig/hdf_default.hcb"
+    hcb_tmp = dst_dir / "hdf_default.hcb"
+    subprocess.run(
+        ["debugfs", "-R", f"dump etc/hdfconfig/hdf_default.hcb {hcb_tmp}", str(dst_img)],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    if hcb_tmp.is_file() and qxs_hcb_p.is_file():
+        patched_hcb = patch_hdf_hcb_add_a2dp_session(hcb_tmp.read_bytes(), qxs_hcb_p.read_bytes())
+        hcb_tmp.write_bytes(patched_hcb)
+        cmds.extend([
+            "rm etc/hdfconfig/hdf_default.hcb",
+            f"write {hcb_tmp} etc/hdfconfig/hdf_default.hcb",
+            "set_inode_field etc/hdfconfig/hdf_default.hcb mode 0100644",
+            "set_inode_field etc/hdfconfig/hdf_default.hcb uid 0",
+            "set_inode_field etc/hdfconfig/hdf_default.hcb gid 0",
+        ])
+        print(f"  [qxs-a2dp] Patched vendor etc/hdfconfig/hdf_default.hcb ({len(patched_hcb)} B)")
+
+        # Also patch chip_prod.img's etc/hdfconfig/hdf_default.hcb into staging/chip_prod/chip_prod_hm.img
+        cp_src = work_base / "chip_prod.img"
+        if cp_src.is_file():
+            cp_dir = root / "staging/chip_prod"
+            cp_dir.mkdir(parents=True, exist_ok=True)
+            cp_dst = cp_dir / "chip_prod_hm.img"
+            shutil.copy2(cp_src, cp_dst)
+            cp_hcb_tmp = cp_dir / "hdf_default.hcb"
+            subprocess.run(
+                ["debugfs", "-R", f"dump etc/hdfconfig/hdf_default.hcb {cp_hcb_tmp}", str(cp_dst)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            if cp_hcb_tmp.is_file():
+                cp_patched = patch_hdf_hcb_add_a2dp_session(cp_hcb_tmp.read_bytes(), qxs_hcb_p.read_bytes())
+                cp_hcb_tmp.write_bytes(cp_patched)
+                cp_cmd_file = cp_dir / "debugfs.cmds"
+                cp_cmd_file.write_text(
+                    "rm etc/hdfconfig/hdf_default.hcb\n"
+                    f"write {cp_hcb_tmp} etc/hdfconfig/hdf_default.hcb\n"
+                    "set_inode_field etc/hdfconfig/hdf_default.hcb mode 0100644\n"
+                    "set_inode_field etc/hdfconfig/hdf_default.hcb uid 0\n"
+                    "set_inode_field etc/hdfconfig/hdf_default.hcb gid 0\n",
+                    encoding="utf-8",
+                )
+                subprocess.check_call(
+                    ["debugfs", "-w", "-f", str(cp_cmd_file), str(cp_dst)],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                )
+                subprocess.run(["e2fsck", "-fy", str(cp_dst)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                print(f"  [qxs-a2dp] Patched chip_prod_hm.img etc/hdfconfig/hdf_default.hcb ({len(cp_patched)} B)")
 
     # Disable mount sandbox for blue_host in vendor/etc/init/hdf_devhost.cfg so libbt_vendor.z.so
     # can access /vendor/bt_firmware/image/ outside the chipset sandbox.
@@ -1118,6 +1184,79 @@ def stage_vendor(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
     shutil.rmtree(tmp_gpu, ignore_errors=True)
     shutil.rmtree(tmp_vpatch, ignore_errors=True)
     print(f"  [OK] vendor_hm.img staged ({dst_img.stat().st_size / (1024*1024):.1f} MiB)")
+
+
+def patch_hdf_hcb_add_a2dp_session(orig: bytes, qxs_hcb: bytes) -> bytes:
+    """Splice QXS-W20's a2dp_interface_device (bluetooth_audio_session_service) node
+    into audio_bluetooth (a2dp_host) of an HCB binary if not already present."""
+    if b"bluetooth_audio_session_service\x00" in orig:
+        return orig
+    import struct
+    pos_aid = qxs_hcb.index(b"a2dp_interface_device\x00")
+    assert qxs_hcb[pos_aid - 1] == 0x01
+    aid_sz = struct.unpack_from("<I", qxs_hcb, pos_aid + len(b"a2dp_interface_device\x00"))[0]
+    aid_chunk = qxs_hcb[pos_aid - 1 : pos_aid + len(b"a2dp_interface_device\x00") + 4 + aid_sz]
+
+    def skip_val(buf: bytes, p: int) -> int:
+        vt = buf[p]
+        if vt == 0x10:
+            return p + 2
+        if vt == 0x11:
+            return p + 3
+        if vt == 0x12:
+            return p + 5
+        if vt == 0x13:
+            return p + 9
+        if vt == 0x14:
+            return buf.index(0, p + 1) + 1
+        if vt in (0x15, 0x03):
+            return p + 5
+        if vt == 0x04:
+            cnt = struct.unpack_from("<H", buf, p + 1)[0]
+            q = p + 3
+            for _ in range(cnt):
+                q = skip_val(buf, q)
+            return q
+        raise ValueError(f"Unexpected HCB value type {vt:#x} at {p:#x}")
+
+    def find_ancestors(buf: bytes, off: int, end: int, path: list):
+        while off < end:
+            op = buf[off]
+            if op == 0x01:
+                nul = buf.index(0, off + 1)
+                name = buf[off + 1 : nul].decode("utf-8", "replace")
+                sz_off = nul + 1
+                sz = struct.unpack_from("<I", buf, sz_off)[0]
+                body_start = sz_off + 4
+                body_end = body_start + sz
+                new_path = path + [(name, sz_off, body_end)]
+                if name == "audio_bluetooth":
+                    return new_path
+                res = find_ancestors(buf, body_start, body_end, new_path)
+                if res:
+                    return res
+                off = body_end
+            elif op == 0x02:
+                nul = buf.index(0, off + 1)
+                off = skip_val(buf, nul + 1)
+            else:
+                raise ValueError(f"Unexpected HCB opcode {op:#x} at {off:#x}")
+        return None
+
+    total_sz = struct.unpack_from("<I", orig, 0x10)[0]
+    assert total_sz == len(orig) - 0x14
+    anc = find_ancestors(orig, 0x14, len(orig), [])
+    if not anc:
+        return orig
+    out = bytearray(orig)
+    insert_at = anc[-1][2]
+    delta = len(aid_chunk)
+    struct.pack_into("<I", out, 0x10, total_sz + delta)
+    for _, sz_off, _ in anc:
+        old_sz = struct.unpack_from("<I", out, sz_off)[0]
+        struct.pack_into("<I", out, sz_off, old_sz + delta)
+    out[insert_at:insert_at] = aid_chunk
+    return bytes(out)
 
 
 def stage_ramdisk(root: Path, profile: dict) -> None:

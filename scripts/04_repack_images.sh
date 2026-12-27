@@ -76,7 +76,10 @@ cp -f "$BOOT_SRC" "${OUT_DIR}/boot.img"
 SYS_IMG="${STAGING}/imgs/system.img"
 VND_IMG="${STAGING}/vendor/vendor_hm.img"
 SP_IMG="${STAGING}/imgs/sys_prod.img"
-CP_IMG="${WORK}/${WORK_SUBDIR}/chip_prod.img"
+CP_IMG="${STAGING}/chip_prod/chip_prod_hm.img"
+if [ ! -f "$CP_IMG" ]; then
+    CP_IMG="${WORK}/${WORK_SUBDIR}/chip_prod.img"
+fi
 CUST_IMG="${WORK}/qxs_base/images/cust.img"
 VER_IMG="${WORK}/cust_unpacked/images/version.img"
 PRE_IMG="${STAGING}/imgs/preload.img"
