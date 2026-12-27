@@ -710,6 +710,17 @@ def stage_system(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
         unlink_and_write(sc_cfg, json.dumps(sc_data, indent=4, ensure_ascii=False) + "\n")
         print("  [anco] Patched systemcontainer_config.json with /dev/kgsl-3d0, /dev/dri, and dma_heap cgroup access")
 
+    # 10f. Disable Huawei OTA updater_sa so ported devices do not fetch/prompt incompatible QXS-W20 OTAs
+    updater_cfg = sys_dir / "etc/init/updater_sa.cfg"
+    if updater_cfg.is_file():
+        udata = json.loads(updater_cfg.read_text(encoding="utf-8"))
+        for svc in udata.get("services", []):
+            if svc.get("name") == "updater_sa":
+                svc["disabled"] = 1
+                svc.pop("ondemand", None)
+        unlink_and_write(updater_cfg, json.dumps(udata, indent=4, ensure_ascii=False) + "\n")
+        print("  [ota] Disabled updater_sa in /system/etc/init/updater_sa.cfg")
+
     # 11. Rewrite system_fs_options paths to absolute staging paths for haucet erofs repack
     opts_p = dst_ws / "config/system_fs_options"
     if opts_p.is_file():
