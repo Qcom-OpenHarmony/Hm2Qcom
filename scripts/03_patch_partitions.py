@@ -1109,6 +1109,7 @@ def stage_vendor(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
     add_vendor_file(tablet_sw_bin if tablet_sw_src else None, f"bin/{hw}_tablet_sw", mode="0100755", gid=2000)
     add_vendor_file(adsp_boot_bin if adsp_boot_src else None, f"bin/{hw}_adsp_boot", mode="0100755", gid=2000)
     add_vendor_file(resolve_overlay(root, profile, "vendor/bin/hm2qcom_boot_hw.sh"), "bin/hm2qcom_boot_hw.sh", mode="0100755", gid=2000)
+    add_vendor_file(resolve_overlay(root, profile, "vendor/bin/hm2qcom_perf_tune.sh"), "bin/hm2qcom_perf_tune.sh", mode="0100755", gid=2000)
     add_vendor_file(prod_para, f"etc/param/product_{hw}.para")
 
     # Battery split config exposing charge_scene.charger_type -> /data/service/el0/battery/charger_type
