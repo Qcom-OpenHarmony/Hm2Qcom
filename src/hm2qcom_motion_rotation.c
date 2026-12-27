@@ -126,9 +126,9 @@ static int32_t computeStatusFromGravity(float gx, float gy, float gz, int32_t pr
         *outDeg = -1.0f;
         return prevStatus;
     }
-    /* Standard Android OrientationEventListener angle:
-     * 0=up(+Y), 90=left(-X), 180=down(-Y), 270=right(+X) */
-    float deg = atan2f(-gx, gy) * (180.0f / 3.14159265f);
+    /* Map gravity (gx, gy) to HarmonyOS HandleDeviceSensorRotation clockwise angle:
+     * 0=up(+Y), 90=right(+X -> status 3), 180=down(-Y -> status 2), 270=left(-X -> status 1). */
+    float deg = atan2f(gx, gy) * (180.0f / 3.14159265f);
     deg += (float)readRotOffsetDeg();
     while (deg < 0.0f) deg += 360.0f;
     while (deg >= 360.0f) deg -= 360.0f;
