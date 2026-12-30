@@ -40,18 +40,38 @@ for q in /sys/block/dm-*/queue; do
 done
 
 # 5. Qualcomm WALT scheduler tuning for SM8850 Oryon (6 Perf + 2 Prime)
-w /proc/sys/walt/sched_upmigrate 80
-w /proc/sys/walt/sched_downmigrate 60
+#    Keep 20ms down_rate_limit_us (bridging 6.94ms 144Hz VSync intervals so UI/render
+#    threads don't drop back to 768MHz between consecutive frames during drag/resize/scroll,
+#    while still dropping immediately to idle min_freq after 20ms of inactivity).
+w /proc/sys/walt/sched_upmigrate 65
+w /proc/sys/walt/sched_downmigrate 45
 w /proc/sys/walt/sched_group_upmigrate 85
 w /proc/sys/walt/sched_group_downmigrate 70
 for p in /sys/devices/system/cpu/cpufreq/policy0/walt /sys/devices/system/cpu/cpufreq/policy6/walt; do
     [ -d "$p" ] || continue
-    w "$p/hispeed_load" 70
-    w "$p/down_rate_limit_us" 2000
+    w "$p/hispeed_load" 55
+    w "$p/down_rate_limit_us" 20000
 done
+w /sys/devices/system/cpu/cpufreq/policy0/walt/hispeed_freq 2361600
+w /sys/devices/system/cpu/cpufreq/policy6/walt/hispeed_freq 3129600
 
-# 6. Adreno 840 KGSL independent core/bus scaling
-w /sys/class/kgsl/kgsl-3d0/bus_split 1
+# 6. Adreno 840 KGSL + GMU Hardware DCVS tuning (120Hz/144Hz panel)
+#    Stock GMU DCVS defaults to target_fps=60 (16.67ms budget) and num_samples_up=5,
+#    keeping GPU at 282-422MHz during 120/144Hz desktop rendering/resize.
+#    Tune GMU DCVS for 144Hz responsiveness while preserving 160MHz idle + IFPC.
+w /sys/class/kgsl/kgsl-3d0/bus_split 0
+w /sys/class/kgsl/kgsl-3d0/default_pwrlevel 11
+w /sys/class/kgsl/kgsl-3d0/min_pwrlevel 17
+w /sys/class/kgsl/kgsl-3d0/idle_timer 80
+GMU_DCVS=/sys/class/kgsl/kgsl-3d0/gmu/dcvs_tunables
+if [ -d "$GMU_DCVS" ]; then
+    w "$GMU_DCVS/target_fps" 144
+    w "$GMU_DCVS/num_samples_up" 2
+    w "$GMU_DCVS/penalty_up" 80
+    w "$GMU_DCVS/mod_percent" 125
+    w "$GMU_DCVS/first_step_down" 8
+    w "$GMU_DCVS/strict_frame" 0
+fi
 
 # 7. Network stack: BBR + FQ + TFO + bufferbloat reduction
 w /proc/sys/net/core/default_qdisc fq

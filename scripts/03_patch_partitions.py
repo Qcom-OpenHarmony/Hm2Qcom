@@ -841,6 +841,16 @@ def stage_system(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
         unlink_and_write(updater_cfg, json.dumps(udata, indent=4, ensure_ascii=False) + "\n")
         print("  [ota] Disabled updater_sa in /system/etc/init/updater_sa.cfg")
 
+    # 10g. Clear Kirin 1000ms KeyFrame drag-resize throttle list in overload_aware_plugin.json
+    #      so desktop apps (AppGallery, Music, Books, WPS, Bilibili, etc.) reflow live like Settings.
+    oa_cfg = sys_dir / "etc/overload_aware_plugin/overload_aware_plugin.json"
+    if oa_cfg.is_file():
+        oadata = json.loads(oa_cfg.read_text(encoding="utf-8"))
+        if "overload_aware" in oadata and isinstance(oadata["overload_aware"], dict):
+            oadata["overload_aware"]["keyframe_conf"] = []
+            unlink_and_write(oa_cfg, json.dumps(oadata, indent=2, ensure_ascii=False) + "\n")
+            print("  [resize] Cleared keyframe_conf in /system/etc/overload_aware_plugin/overload_aware_plugin.json")
+
     # 11. Rewrite system_fs_options paths to absolute staging paths for haucet erofs repack
     opts_p = dst_ws / "config/system_fs_options"
     if opts_p.is_file():
@@ -936,6 +946,15 @@ def stage_sys_prod(root: Path, cfg: dict, profile: dict, brand_mode: str, strip_
             "/data/service/el0/battery/charger_type",
         )
         unlink_and_write(sp_bat_cfg, btxt)
+
+    # Clear Kirin 1000ms KeyFrame drag-resize throttle list in sys_prod overload_aware_plugin.json too
+    sp_oa_cfg = sp_dir / "etc/overload_aware_plugin/overload_aware_plugin.json"
+    if sp_oa_cfg.is_file():
+        oadata = json.loads(sp_oa_cfg.read_text(encoding="utf-8"))
+        if "overload_aware" in oadata and isinstance(oadata["overload_aware"], dict):
+            oadata["overload_aware"]["keyframe_conf"] = []
+            unlink_and_write(sp_oa_cfg, json.dumps(oadata, indent=2, ensure_ascii=False) + "\n")
+            print("  [resize] Cleared keyframe_conf in /sys_prod/etc/overload_aware_plugin/overload_aware_plugin.json")
 
     # Replace HGM & display_manager_config from device overlay (falling back to root overlay)
     hgm_src = resolve_overlay(root, profile, "sys_prod/hgm_policy_config.xml")
