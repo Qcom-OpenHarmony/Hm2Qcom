@@ -44,6 +44,26 @@ COMMON_SYSTEM_BINARY_PATCHES = (
         ),
     ),
     (
+        "lib64/libsps_binary_security_service.z.so",
+        "aa6ba5a994b7c6372f114d701038bc56a9b2d9982595cb2a754ab2764115617f",
+        # VA 0x8f234 (FOFF 0x8e234) in BinarySecurity::FileUtils::IsSignEnforce(int fd, bool& isEnforce):
+        # Return BSS_OK (0) with *isEnforce = true (`mov w8, #1; strb w8, [x1]; mov w0, #0; ret`).
+        # Matches the libcode_sign_utils.z.so stub above (SM8850 GKI 6.12 lacks Huawei fsverity/code_sign
+        # ioctls, so extracted HNP / HAP private binaries do not have FS_VERITY_FL set in FS_IOC_GETFLAGS).
+        # Fixes HNP install failure (code 9568407 / BSS CheckIsSignEnforce ret=1006206083).
+        ((0x8E234, "0f0300b0ef7d42f9ef011dcaef011eca", "280080522800003900008052c0035fd6"),),
+    ),
+    (
+        "lib64/libnative_image.so",
+        "9d2096b74eee15e6ace69100a7154cc28425cef9db696598be3e478f788439ed",
+        # VA 0x1945c (FOFF 0x1845c) in OHOS::SurfaceImage::CreateEGLImage:
+        # NOP `bl .eglTerminate` (650a0094 -> 1f2003d5) on eglCreateImageKHR failure.
+        # SurfaceImage obtains eglDisplay via eglGetCurrentDisplay() (the process-wide shared
+        # display); calling eglTerminate on it destroys Chromium/Electron's active EGLDisplay,
+        # causing permanent EGL_NOT_INITIALIZED / white screen on any failed NativeImage import.
+        ((0x1845C, "650a0094", "1f2003d5"),),
+    ),
+    (
         "lib64/librender_service_base.z.so",
         "993e96cb59ba717f44fcf02df801ef5ca63b7f0ea031d846abcf4357914e3408",
         # VA 0x44419c (FOFF 0x44319c) in RSClientToRenderConnectionProxy::CommitTransaction:
