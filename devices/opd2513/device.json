@@ -30,6 +30,7 @@
     "skia_input_attachment": true,
     "gunyah_vm": true,
     "tablet_sw": true,
-    "gravity_rotation_agent": true
+    "gravity_rotation_agent": true,
+    "bt_keyboard_type_fix": true
   }
 }

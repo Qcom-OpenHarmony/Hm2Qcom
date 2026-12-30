@@ -268,6 +268,23 @@ FEATURE_SYSTEM_BINARY_PATCHES = {
             ),
         ),
     ),
+    "bt_keyboard_type_fix": (
+        (
+            "lib64/libmmi-server.z.so",
+            "4cb82194a4714bb8530f3adb3f656cf7f21630ac1f4fffc3b5bd44d60a2f900a",
+            # Kernel-dependent (upstream Linux / GKI hid-generic merges Keyboard + ConsumerControl
+            # into a single evdev node):
+            # VA 0x19f768 (FOFF 0x19e768) in OHOS::MMI::InputDeviceManager::GetDeviceSupportKey:
+            # Replace `cbz w8, loc_19f78c` (28010034) with unconditional `b loc_19f78c` (09000014)
+            # so Bluetooth keyboards reporting KEY_HOMEPAGE (172 -> KEYCODE_HOME) are not prematurely
+            # misclassified as KEYBOARD_TYPE_REMOTECONTROL (5) before the KEYCODE_Q check, which caused
+            # CeliaKeyboard to see isAlphaKeyboardExist=false (soft keyboard constantly popping up and
+            # physical Bluetooth keyboards unable to invoke Chinese IME).
+            # Note: behavior varies by kernel HID input splitting; consider enabling/disabling
+            # `bt_keyboard_type_fix` if soft keyboard or external BT keyboard IME behaves abnormally.
+            ((0x19E768, "28010034", "09000014"),),
+        ),
+    ),
 }
 
 # Verified device-specific vendor library binary patches (keyed by device id).
