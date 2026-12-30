@@ -216,6 +216,43 @@ COMMON_SYSTEM_BINARY_PATCHES = (
             (0x5AA120, "cf1f0090ef9543f9ef011dca", "1f7d00a91f0900f9c0035fd6"),
         ),
     ),
+    # Allow io_uring syscalls (425 io_uring_setup, 426 io_uring_enter, 427 io_uring_register)
+    # in app seccomp BPF filters, matching stock libapp_allow_iouring_filter.z.so (raising the
+    # BPF_JGE upper bound from 425/426 to 428 for both arm32 and aarch64 tables).
+    # Fixes SIGSYS(SYS_SECCOMP) syscall=426 crashes in libuv-based tools (cmake, node, etc.)
+    # inside HiShell on GKI 6.12 (stock libapp_custom_filter.z.so allowed 425 while trapping 426!).
+    (
+        "lib64/seccomp/libapp_filter.z.so",
+        "7fef26f6c4507f95b11b4c641f0ba05cde49fc2320b58453fd29610717a04e3d",
+        (
+            (0xA00, "35000706a9010000", "35000706ac010000"),
+            (0xC88, "35000403a9010000", "35000403ac010000"),
+        ),
+    ),
+    (
+        "lib64/seccomp/libapp_custom_filter.z.so",
+        "651a4cbcdd4559ff4375813f41dcae2be054fa5ec329fb634ac2cdd447aeaccc",
+        (
+            (0xA28, "35000706aa010000", "35000706ac010000"),
+            (0xCD0, "35000403aa010000", "35000403ac010000"),
+        ),
+    ),
+    (
+        "lib64/seccomp/libapp_privilege_filter.z.so",
+        "626383b00820deb0aed256a8f4252cb6e73351abbc01f43f95412f3353d09e88",
+        (
+            (0xA00, "35000706a9010000", "35000706ac010000"),
+            (0xC78, "35000403a9010000", "35000403ac010000"),
+        ),
+    ),
+    (
+        "lib64/seccomp/libapp_atomic_filter.z.so",
+        "df2eef989fcbbede2bfca567f42fa9fbea9cec0e1f8dde6e372d859412e73edc",
+        (
+            (0xA10, "35000706a9010000", "35000706ac010000"),
+            (0xDD8, "35000403a9010000", "35000403ac010000"),
+        ),
+    ),
 )
 
 # Feature-gated QXS-W20 system binary patches, enabled per device in devices/<id>/device.json
