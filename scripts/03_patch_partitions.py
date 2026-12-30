@@ -202,6 +202,20 @@ COMMON_SYSTEM_BINARY_PATCHES = (
         # (which caused softbus_server to disable CoAP/LNN auto-network and broke Huawei Share discovery).
         ((0xE028, "e89301f8", "a9000014"),),
     ),
+    (
+        "lib64/updateext/libdupdate_engine_service.z.so",
+        "3e8efe93130b66c4872a3c72f32c8b7ec5f5cf09ba0486a5df6987b1053f7a76",
+        # Block incompatible QXS-W20 system firmware OTA checks (manual, auto/idle, OOBE, CloudRom)
+        # while keeping updater_sa enabled for PluginCheckNewVersion (e.g. HwFde_Image / Fusion Dev Engine):
+        # (1) VA 0x21a5fc (FOFF 0x2195fc) UpdateServiceImplFirmware::IsAllowCheckNewVersion -> return false (0).
+        # (2) VA 0x7a19d8 (FOFF 0x7a09d8) FirmwareEventManager::DoAutoUpgrade -> immediate ret.
+        # (3) VA 0x5ab120 (FOFF 0x5aa120) FirmwareIUpdateAdapter::GetUrl -> return empty std::string via [x8].
+        (
+            (0x2195FC, "4f3c00b0ef9543f9", "00008052c0035fd6"),
+            (0x7A09D8, "0f1000d0", "c0035fd6"),
+            (0x5AA120, "cf1f0090ef9543f9ef011dca", "1f7d00a91f0900f9c0035fd6"),
+        ),
+    ),
 )
 
 # Feature-gated QXS-W20 system binary patches, enabled per device in devices/<id>/device.json
@@ -770,6 +784,43 @@ def stage_system(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
                 fc_txt += "/system/opt/virt_service/virtualized_hwf/oetool_gunyah\\.iso u:object_r:ohsw_opt_file:s0\n"
                 unlink_and_write(fc_cfg, fc_txt)
 
+        # Install AF_VSOCK 32 MiB buffer shim for linux_fusion_service (eliminates Linux 6.12 host
+        # 256 KiB vs Linux 6.6 guest 32 MiB credit deadlock during 482 MB openEuler.img streaming).
+        vsock_shim_src = resolve_overlay(root, profile, "system/lib64/libvsock_buf_compat.z.so")
+        if vsock_shim_src is not None:
+            unlink_and_copy(vsock_shim_src, sys_dir / "lib64/libvsock_buf_compat.z.so", mode=0o644)
+            fs_txt = fs_cfg.read_text(encoding="utf-8")
+            if "/system/lib64/libvsock_buf_compat.z.so " not in fs_txt:
+                fs_txt += "/system/lib64/libvsock_buf_compat.z.so 0 0 0644\n"
+                unlink_and_write(fs_cfg, fs_txt)
+            fc_txt = fc_cfg.read_text(encoding="utf-8")
+            if "libvsock_buf_compat" not in fc_txt:
+                fc_txt += "/system/lib64/libvsock_buf_compat\\.z\\.so u:object_r:system_lib_file:s0\n"
+                unlink_and_write(fc_cfg, fc_txt)
+            print(f"  [gunyah] Installed /system/lib64/libvsock_buf_compat.z.so ({vsock_shim_src.stat().st_size} B)")
+
+        lf_cfg = sys_dir / "etc/init/linux_fusion_service.cfg"
+        if lf_cfg.is_file():
+            lfdata = json.loads(lf_cfg.read_text(encoding="utf-8"))
+            for job in lfdata.get("jobs", []):
+                if job.get("name") == "post-rgm-fs-data":
+                    cmds = list(job.get("cmds", []))
+                    for cmd in ("chmod 0666 /dev/vhost-vsock", "chmod 0666 /dev/vsock"):
+                        if cmd not in cmds:
+                            cmds.insert(0, cmd)
+                    job["cmds"] = cmds
+            if vsock_shim_src is not None:
+                for svc in lfdata.get("services", []):
+                    if svc.get("name") == "linux_fusion_service":
+                        envs = [e for e in svc.get("env", []) if e.get("name") != "LD_PRELOAD"]
+                        envs.append({
+                            "name": "LD_PRELOAD",
+                            "value": "/system/lib64/libvsock_buf_compat.z.so",
+                        })
+                        svc["env"] = envs
+            unlink_and_write(lf_cfg, json.dumps(lfdata, indent=4, ensure_ascii=False) + "\n")
+            print("  [gunyah] Patched /system/etc/init/linux_fusion_service.cfg with vsock perms & LD_PRELOAD shim")
+
     # Offload 27 MiB Kirin NPU .om model to /sys_prod via symlink so system.img stays comfortably
     # within its preserved HVB image length even with real stratovirt-uefi + ELF patches.
     offload_rel = "etc/arengine/aimodel/BodyPoseEstimation2D.om"
@@ -840,16 +891,43 @@ def stage_system(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
         unlink_and_write(sc_cfg, json.dumps(sc_data, indent=4, ensure_ascii=False) + "\n")
         print("  [anco] Patched systemcontainer_config.json with /dev/kgsl-3d0, /dev/dri, and dma_heap cgroup access")
 
-    # 10f. Disable Huawei OTA updater_sa so ported devices do not fetch/prompt incompatible QXS-W20 OTAs
+    # 10f. Keep updater_sa enabled on-demand for Plugin updates (HwFde_Image / Fusion Dev Engine)
+    #      while QXS-W20 system firmware OTA is blocked in libdupdate_engine_service.z.so above.
+    #      Preload libupdate_pki_compat.z.so so optional user-supplied PKI files in
+    #      /data/service/el1/public/update/pki/ satisfy GetPluginInfo without Kirin factory HDI.
+    pki_shim_src = resolve_overlay(root, profile, "system/lib64/libupdate_pki_compat.z.so")
+    if pki_shim_src is not None:
+        unlink_and_copy(pki_shim_src, sys_dir / "lib64/libupdate_pki_compat.z.so", mode=0o644)
+        fs_txt = fs_cfg.read_text(encoding="utf-8")
+        if "/system/lib64/libupdate_pki_compat.z.so " not in fs_txt:
+            fs_txt += "/system/lib64/libupdate_pki_compat.z.so 0 0 0644\n"
+            unlink_and_write(fs_cfg, fs_txt)
+        fc_txt = fc_cfg.read_text(encoding="utf-8")
+        if "libupdate_pki_compat" not in fc_txt:
+            fc_txt += "/system/lib64/libupdate_pki_compat\\.z\\.so u:object_r:system_lib_file:s0\n"
+            unlink_and_write(fc_cfg, fc_txt)
+        print(f"  [ota] Installed /system/lib64/libupdate_pki_compat.z.so ({pki_shim_src.stat().st_size} B)")
     updater_cfg = sys_dir / "etc/init/updater_sa.cfg"
     if updater_cfg.is_file():
         udata = json.loads(updater_cfg.read_text(encoding="utf-8"))
-        for svc in udata.get("services", []):
-            if svc.get("name") == "updater_sa":
-                svc["disabled"] = 1
-                svc.pop("ondemand", None)
+        for job in udata.get("jobs", []):
+            if job.get("name") == "boot":
+                cmds = list(job.get("cmds", []))
+                pki_mkdir = "mkdir /data/service/el1/public/update/pki 0750 update update"
+                if pki_mkdir not in cmds:
+                    cmds.append(pki_mkdir)
+                job["cmds"] = cmds
+        if pki_shim_src is not None:
+            for svc in udata.get("services", []):
+                if svc.get("name") == "updater_sa":
+                    envs = [e for e in svc.get("env", []) if e.get("name") != "LD_PRELOAD"]
+                    envs.append({
+                        "name": "LD_PRELOAD",
+                        "value": "/system/lib64/libupdate_pki_compat.z.so",
+                    })
+                    svc["env"] = envs
         unlink_and_write(updater_cfg, json.dumps(udata, indent=4, ensure_ascii=False) + "\n")
-        print("  [ota] Disabled updater_sa in /system/etc/init/updater_sa.cfg")
+        print("  [ota] Configured updater_sa on-demand with PKI compat shim (firmware OTA blocked in ELF)")
 
     # 10g. Clear Kirin 1000ms KeyFrame drag-resize throttle list in overload_aware_plugin.json
     #      so desktop apps (AppGallery, Music, Books, WPS, Bilibili, etc.) reflow live like Settings.
