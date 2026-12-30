@@ -192,6 +192,16 @@ COMMON_SYSTEM_BINARY_PATCHES = (
         # without requiring Huawei's UltraFast bundle whitelist.
         ((0x670C8, "290e0837", "71000014"),),
     ),
+    (
+        "lib64/libdtd_native_collector.z.so",
+        "fbeb643806fefe9d9be187d3ae4848ded6d972676cf7a804beb005b559c76d66",
+        # VA 0xf028 (FOFF 0xe028) in CollectRootParam::CollectRootParam:
+        # Branch directly to clean epilogue (0xf2cc: `b 0xf2cc`) after vtable + empty unordered_map
+        # initialization so CollectRootParam leaves its parameter check map empty and CollectParam::DoCollect
+        # reports safe (1) instead of flagging const.secure=0 / const.debuggable=1 as "rootPackage: risk"
+        # (which caused softbus_server to disable CoAP/LNN auto-network and broke Huawei Share discovery).
+        ((0xE028, "e89301f8", "a9000014"),),
+    ),
 )
 
 # Feature-gated QXS-W20 system binary patches, enabled per device in devices/<id>/device.json
@@ -900,6 +910,9 @@ def stage_sys_prod(root: Path, cfg: dict, profile: dict, brand_mode: str, strip_
         "const.wifi.hw_fastsleeplevel": "0",
         "const.wifi.hw_mss_enable": "false",
         "const.wifi.hw_witas_enable": "0",
+        # Qualcomm WLAN lacks Huawei CHBA (chba0); disable SoftBus HML so Wi-Fi Direct uses p2p0
+        "persist.sys.softbus.connect.hml": "false",
+        "persist.sys.softbus.connect.hml_two": "false",
         "const.settings.processor_info_display": tgt["processor"],
     }
     if brand_mode == "oneplus":
@@ -1269,6 +1282,7 @@ def stage_vendor(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
         ("vendor/lib64/libsm8850_sensor_vdi_impl.z.so", "lib64/libhdi_sensor_impl.z.so"),
         ("vendor/lib64/libsm8850_sensor_vdi_impl.z.so", "lib64/libsm8850_sensor_vdi_impl.z.so"),
         ("vendor/lib64/libbt_vendor.z.so", "lib64/chipset-sdk/libbt_vendor.z.so"),
+        ("vendor/lib64/libchip_controller_chip_interface_service_2.0.z.so", "lib64/libchip_controller_chip_interface_service_2.0.z.so"),
         ("vendor/lib64/libaudio_render_adapter.z.so", "lib64/libaudio_render_adapter.z.so"),
         ("vendor/lib64/libaudio_primary_impl_vendor.z.so", "lib64/libaudio_primary_impl_vendor.z.so"),
         ("vendor/etc/audio/audio_policy_config.xml", "etc/audio/audio_policy_config.xml"),
