@@ -1,7 +1,8 @@
-// Synchronous ADSP remoteproc boot helper for OnePlus Pad 3 Pro (SM8850).
-// Runs via `exec /vendor/bin/pad3pro_adsp_boot` in init.pad3pro.cfg post-fs-data
-// right before `start pad3pro_hexagonrpcd` so ADSP + SEE sensors are online before
-// sensor_host / powermgr / DMS subscribe.
+// Synchronous ADSP/CDSP remoteproc boot helper for OnePlus Pad 3 Pro (SM8850).
+// Runs via `syncexec /vendor/bin/pad3pro_adsp_boot` in init.pad3pro.cfg post-fs-data
+// right before `start pad3pro_hexagonrpcd` so ADSP + CDSP + SEE sensors are online
+// and /sys/module/firmware_class/parameters/path is restored to /vendor/firmware
+// before `boot` starts render_service (which loads gen80200_sqe.fw via KGSL).
 
 #include <dirent.h>
 #include <fcntl.h>
