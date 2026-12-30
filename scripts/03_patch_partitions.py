@@ -109,14 +109,41 @@ COMMON_SYSTEM_BINARY_PATCHES = (
     (
         "lib64/libgallium-25.0.1.so",
         "0a79b6d5e659b563a4f2af4778a4cd812c004653b5da74d6c2882c7ae812b6dc",
-        # Redirect build-host hardcoded Mesa SYSCONFDIR/drirc path (/usr1/hmos_for_system/.../etc/drirc)
-        # to /system/etc/drirc so Mesa Zink reads our driconf (disabling GL_EXT_blend_func_extended
-        # so HiShell uses its valid GLSL ES 3.20 2-pass text shader instead of the unported GLES2 DSB shader).
+        # (1) Redirect build-host hardcoded Mesa SYSCONFDIR/drirc path (/usr1/hmos_for_system/.../etc/drirc)
+        #     to /system/etc/drirc so Mesa Zink reads our driconf (disabling GL_EXT_blend_func_extended
+        #     so HiShell uses its valid GLSL ES 3.20 2-pass text shader instead of the unported GLES2 DSB shader).
+        # (2) VA 0xd26b48 (FOFF 0xd25b48) & VA 0xd26d2c (FOFF 0xd25d2c) in Zink kopper update_swapchain:
+        #     Make KOPPER_OHOS (case 3) jump to 0xd26b44 instead of 0xd26b58 and check
+        #     `caps.currentExtent.width > 0 && caps.currentExtent.height > 0` via `cmp/ccmp/csel`
+        #     (rejecting both 0x0 and 0xFFFFFFFF). Without this, when an Electron/EGL app (e.g. QQ PC)
+        #     resizes a NativeWindow (0x0 -> 1x1 -> 1831x1243), vkAcquireNextImageKHR returns
+        #     VK_ERROR_OUT_OF_DATE_KHR and update_swapchain passes stale res->width0/height0 (1x1) back
+        #     to vkCreateSwapchainKHR -> SET_BUFFER_GEOMETRY(1, 1), permanently trapping the window at 1x1.
         (
             (
                 0x977DC,
                 "2f757372312f686d6f735f666f725f73797374656d2f7372632f696e6372656d656e742f736f75726365636f64652f6f75742f67656e657269635f67656e657269635f61726d5f36346f6e6c792f67656e6572616c5f616c6c5f7461626c65745f7374616e646172645f6879627269642f746869726470617274792f6d65736133642f6574632f6472697263",
                 "2f73797374656d2f6574632f6472697263000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            ),
+            (0xD25B48, "0a01090a5f0500313903881a1803891a", "1f01007124c9407a19c1991a38c1981a"),
+            (0xD25D2C, "8bffff17", "86ffff17"),
+        ),
+    ),
+    (
+        "lib64/libEGL_mesa.so",
+        "86246004af2a911150ab9a3a45486c56a03a287ce4d82aca3180187115ec8d85",
+        # VA 0x2c450 (FOFF 0x2b450) in ohos_drawable_info (92 bytes in-place):
+        # Stock ohos_drawable_info only returned surf->Width/Height cached once at ohos_create_surface.
+        # Electron/Chromium apps (e.g. QQ PC post-login windows) create XComponent surfaces at 0x0
+        # before SkiaOutputDeviceGL::Reshape sets the real size, causing vkCreateSwapchainKHR(0x0) ->
+        # VK_ERROR_SURFACE_LOST_KHR -> permanent fallback to an offscreen dummy texture (white screen).
+        # Query OH_NativeWindow_NativeWindowHandleOpt(surf->window, GET_BUFFER_GEOMETRY=1, &H, &W)
+        # dynamically when surf->window != NULL (skipped for pbuffers) and clamp <= 0 to 1.
+        (
+            (
+                0x2B450,
+                "ff8300d1fd7b01a9fd430091880000f0088543f9080140f9e80700f95f0000b93f0000b9a83840b9680000b9a83c40b9880000b9880000f0088543f9e90740f9080140f91f0109eb81000054fd7b41a9ff830091c0035fd6c6170094",
+                "f353bea9f57b01a93f0000b95f0000b9f30303aaf40304aaf50305aaa0a440f9a00000b421008052a2f00091a3e00091d4180094a82647291f01007108c59f1a3f01007129c59f1a680200b9890200b9f57b41a9f353c2a8c0035fd6",
             ),
         ),
     ),
@@ -588,7 +615,8 @@ def stage_system(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
             fc_txt += "/system/lib64/platformsdk/libopd_rot_ag\\.z\\.so u:object_r:system_lib_file:s0\n"
             unlink_and_write(fc_cfg, fc_txt)
 
-    # 10b. Verified binary patches (common + device/feature-gated)
+    # 10b. Verified binary patches (common + device/feature-gated), grouped by rel_path so
+    #      common and feature-gated patches targeting the same ELF compose cleanly.
     active_system_patches = list(COMMON_SYSTEM_BINARY_PATCHES)
     for feat_name, feat_patches in FEATURE_SYSTEM_BINARY_PATCHES.items():
         if features.get(feat_name, False):
@@ -596,7 +624,18 @@ def stage_system(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
             print(f"  [feature] Enabled system binary patch group: {feat_name}")
         else:
             print(f"  [feature] Skipped system binary patch group: {feat_name} (disabled for {profile['id']})")
+    grouped_system_patches: dict[str, tuple[str, list[tuple[int, str, str]]]] = {}
     for rel_path, expected_sha, patches in active_system_patches:
+        if rel_path in grouped_system_patches:
+            prev_sha, prev_patches = grouped_system_patches[rel_path]
+            if prev_sha != expected_sha:
+                raise RuntimeError(
+                    f"Conflicting expected SHA-256 for {rel_path}: {prev_sha} vs {expected_sha}"
+                )
+            prev_patches.extend(patches)
+        else:
+            grouped_system_patches[rel_path] = (expected_sha, list(patches))
+    for rel_path, (expected_sha, patches) in grouped_system_patches.items():
         target = sys_dir / rel_path
         if not target.is_file():
             raise FileNotFoundError(f"Missing binary patch target: {target}")
