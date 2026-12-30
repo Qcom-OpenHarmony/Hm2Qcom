@@ -596,8 +596,10 @@ def stage_system(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
     drirc_options = []
     if features.get("drirc_disable_blend_func_extended", True):
         drirc_options.append('            <option name="disable_blend_func_extended" value="true" />')
-    if features.get("mesa_rgb10", False):
-        drirc_options.append('            <option name="allow_rgb10_configs" value="true" />')
+    # Explicitly emit allow_rgb10_configs because Mesa Gallium defaults it to true;
+    # source-built libEGL_mesa.so includes PIXEL_FMT_RGBA_1010102 in its visual table.
+    rgb10_val = "true" if features.get("mesa_rgb10", False) else "false"
+    drirc_options.append(f'            <option name="allow_rgb10_configs" value="{rgb10_val}" />')
     drirc_body = "\n".join(drirc_options) + ("\n" if drirc_options else "")
     unlink_and_write(
         sys_dir / "etc/drirc",
@@ -635,8 +637,24 @@ def stage_system(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
             fc_txt += "/system/lib64/platformsdk/libopd_rot_ag\\.z\\.so u:object_r:system_lib_file:s0\n"
             unlink_and_write(fc_cfg, fc_txt)
 
+    # 10a2. Install source-built Mesa 25.0.1 system library overlays (EGL_NATIVE_BUFFER_OHOS 0x34E1
+    #       dmabuf import, OHOS 0x0/resize swapchain fix, /system/etc/drirc, RGBA_1010102 visual).
+    #       See patches/mesa3d_25.0.1_ohos_egl_native_buffer.patch.
+    overlaid_system_libs: set[str] = set()
+    for src_rel, dst_rel in (
+        ("system/lib64/libEGL_mesa.so", "lib64/libEGL_mesa.so"),
+        ("system/lib64/libgallium-25.0.1.so", "lib64/libgallium-25.0.1.so"),
+    ):
+        ovl_src = resolve_overlay(root, profile, src_rel)
+        if ovl_src is not None:
+            unlink_and_copy(ovl_src, sys_dir / dst_rel, mode=0o644)
+            overlaid_system_libs.add(dst_rel)
+            sha = hashlib.sha256(ovl_src.read_bytes()).hexdigest()[:12]
+            print(f"  [system-overlay] /system/{dst_rel} ({ovl_src.stat().st_size} B, sha256={sha})")
+
     # 10b. Verified binary patches (common + device/feature-gated), grouped by rel_path so
     #      common and feature-gated patches targeting the same ELF compose cleanly.
+    #      Any target replaced by a source-built overlay above is skipped.
     active_system_patches = list(COMMON_SYSTEM_BINARY_PATCHES)
     for feat_name, feat_patches in FEATURE_SYSTEM_BINARY_PATCHES.items():
         if features.get(feat_name, False):
@@ -646,6 +664,8 @@ def stage_system(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
             print(f"  [feature] Skipped system binary patch group: {feat_name} (disabled for {profile['id']})")
     grouped_system_patches: dict[str, tuple[str, list[tuple[int, str, str]]]] = {}
     for rel_path, expected_sha, patches in active_system_patches:
+        if rel_path in overlaid_system_libs:
+            continue
         if rel_path in grouped_system_patches:
             prev_sha, prev_patches = grouped_system_patches[rel_path]
             if prev_sha != expected_sha:

@@ -1,0 +1,360 @@
+diff --git a/src/egl/drivers/dri2/platform_ohos.c b/src/egl/drivers/dri2/platform_ohos.c
+index 7f0c0350f7b..be447719472 100644
+--- a/src/egl/drivers/dri2/platform_ohos.c
++++ b/src/egl/drivers/dri2/platform_ohos.c
+@@ -9,9 +9,21 @@
+ #include "egl_dri2.h"
+ #include "kopper_interface.h"
+ 
++#include "drm-uapi/drm_fourcc.h"
++#include "buffer_handle.h"
+ #include "display_type.h"
+ #include "external_window.h"
+ 
++#ifndef EGL_NATIVE_BUFFER_OHOS
++#define EGL_NATIVE_BUFFER_OHOS 0x34E1
++#endif
++#ifndef PIXEL_FMT_RGBA_1010102
++#define PIXEL_FMT_RGBA_1010102 34
++#endif
++#ifndef PIXEL_FMT_YCBCR_P010
++#define PIXEL_FMT_YCBCR_P010 35
++#endif
++
+ static _EGLSurface *
+ ohos_create_surface(_EGLDisplay *disp, EGLint type, _EGLConfig *conf,
+                     void *native_window, const EGLint *attrib_list)
+@@ -113,11 +125,230 @@ ohos_swap_buffers(_EGLDisplay *disp, _EGLSurface *draw)
+    return EGL_TRUE;
+ }
+ 
++static bool
++ohos_get_buffer_info(const BufferHandle *handle, int *fourcc, int *num_planes,
++                     int fds[4], int strides[4], int offsets[4])
++{
++   int h_even = (handle->height + 1) & ~1;
++
++   switch (handle->format) {
++   case PIXEL_FMT_RGBA_8888:
++      *fourcc = DRM_FORMAT_ABGR8888;
++      *num_planes = 1;
++      fds[0] = handle->fd;
++      strides[0] = handle->stride;
++      offsets[0] = 0;
++      return true;
++   case PIXEL_FMT_RGBX_8888:
++      *fourcc = DRM_FORMAT_XBGR8888;
++      *num_planes = 1;
++      fds[0] = handle->fd;
++      strides[0] = handle->stride;
++      offsets[0] = 0;
++      return true;
++   case PIXEL_FMT_BGRA_8888:
++      *fourcc = DRM_FORMAT_ARGB8888;
++      *num_planes = 1;
++      fds[0] = handle->fd;
++      strides[0] = handle->stride;
++      offsets[0] = 0;
++      return true;
++   case PIXEL_FMT_BGRX_8888:
++      *fourcc = DRM_FORMAT_XRGB8888;
++      *num_planes = 1;
++      fds[0] = handle->fd;
++      strides[0] = handle->stride;
++      offsets[0] = 0;
++      return true;
++   case PIXEL_FMT_RGB_565:
++      *fourcc = DRM_FORMAT_RGB565;
++      *num_planes = 1;
++      fds[0] = handle->fd;
++      strides[0] = handle->stride;
++      offsets[0] = 0;
++      return true;
++   case PIXEL_FMT_BGR_565:
++      *fourcc = DRM_FORMAT_BGR565;
++      *num_planes = 1;
++      fds[0] = handle->fd;
++      strides[0] = handle->stride;
++      offsets[0] = 0;
++      return true;
++   case PIXEL_FMT_RGB_888:
++      *fourcc = DRM_FORMAT_BGR888;
++      *num_planes = 1;
++      fds[0] = handle->fd;
++      strides[0] = handle->stride;
++      offsets[0] = 0;
++      return true;
++   case PIXEL_FMT_RGBA_1010102:
++      *fourcc = DRM_FORMAT_ABGR2101010;
++      *num_planes = 1;
++      fds[0] = handle->fd;
++      strides[0] = handle->stride;
++      offsets[0] = 0;
++      return true;
++   case PIXEL_FMT_YCBCR_420_SP:
++      *fourcc = DRM_FORMAT_NV12;
++      *num_planes = 2;
++      fds[0] = handle->fd;
++      fds[1] = handle->fd;
++      strides[0] = handle->stride;
++      strides[1] = handle->stride;
++      offsets[0] = 0;
++      offsets[1] = handle->stride * h_even;
++      return true;
++   case PIXEL_FMT_YCRCB_420_SP:
++      *fourcc = DRM_FORMAT_NV21;
++      *num_planes = 2;
++      fds[0] = handle->fd;
++      fds[1] = handle->fd;
++      strides[0] = handle->stride;
++      strides[1] = handle->stride;
++      offsets[0] = 0;
++      offsets[1] = handle->stride * h_even;
++      return true;
++   case PIXEL_FMT_YCBCR_422_SP:
++      *fourcc = DRM_FORMAT_NV16;
++      *num_planes = 2;
++      fds[0] = handle->fd;
++      fds[1] = handle->fd;
++      strides[0] = handle->stride;
++      strides[1] = handle->stride;
++      offsets[0] = 0;
++      offsets[1] = handle->stride * handle->height;
++      return true;
++   case PIXEL_FMT_YCRCB_422_SP:
++      *fourcc = DRM_FORMAT_NV61;
++      *num_planes = 2;
++      fds[0] = handle->fd;
++      fds[1] = handle->fd;
++      strides[0] = handle->stride;
++      strides[1] = handle->stride;
++      offsets[0] = 0;
++      offsets[1] = handle->stride * handle->height;
++      return true;
++   case PIXEL_FMT_YCBCR_420_P:
++   case PIXEL_FMT_YCRCB_420_P: {
++      int uv_stride = handle->stride / 2;
++      *fourcc = (handle->format == PIXEL_FMT_YCBCR_420_P) ? DRM_FORMAT_YUV420
++                                                          : DRM_FORMAT_YVU420;
++      *num_planes = 3;
++      fds[0] = handle->fd;
++      fds[1] = handle->fd;
++      fds[2] = handle->fd;
++      strides[0] = handle->stride;
++      strides[1] = uv_stride;
++      strides[2] = uv_stride;
++      offsets[0] = 0;
++      offsets[1] = handle->stride * h_even;
++      offsets[2] = offsets[1] + uv_stride * (h_even / 2);
++      return true;
++   }
++   case PIXEL_FMT_YCBCR_P010:
++      *fourcc = DRM_FORMAT_P010;
++      *num_planes = 2;
++      fds[0] = handle->fd;
++      fds[1] = handle->fd;
++      strides[0] = handle->stride;
++      strides[1] = handle->stride;
++      offsets[0] = 0;
++      offsets[1] = handle->stride * h_even;
++      return true;
++   default:
++      _eglLog(_EGL_WARNING,
++              "ohos_get_buffer_info: unsupported OHOS pixel format %d",
++              handle->format);
++      return false;
++   }
++}
++
++static _EGLImage *
++ohos_create_image_native_buffer(_EGLDisplay *disp, _EGLContext *ctx,
++                                OHNativeWindowBuffer *buf,
++                                const EGLint *attr_list)
++{
++   struct dri2_egl_display *dri2_dpy = dri2_egl_display(disp);
++   BufferHandle *handle;
++   int fourcc = 0;
++   int num_planes = 0;
++   int fds[4] = {-1, -1, -1, -1};
++   int strides[4] = {0, 0, 0, 0};
++   int offsets[4] = {0, 0, 0, 0};
++   unsigned error = 0;
++   struct dri_image *dri_image;
++   enum __DRIYUVColorSpace color_space;
++
++   if (ctx != NULL) {
++      _eglError(EGL_BAD_CONTEXT,
++                "ohos_create_image_native_buffer: context must be EGL_NO_CONTEXT");
++      return NULL;
++   }
++
++   if (!buf) {
++      _eglError(EGL_BAD_PARAMETER, "ohos_create_image_native_buffer: NULL buffer");
++      return NULL;
++   }
++
++   handle = OH_NativeWindow_GetBufferHandleFromNative(buf);
++   if (!handle || handle->fd < 0 || handle->width <= 0 || handle->height <= 0 ||
++       handle->stride <= 0) {
++      _eglError(EGL_BAD_PARAMETER, "ohos_create_image_native_buffer: invalid handle");
++      return NULL;
++   }
++
++   if (!ohos_get_buffer_info(handle, &fourcc, &num_planes, fds, strides, offsets)) {
++      _eglError(EGL_BAD_PARAMETER, "ohos_create_image_native_buffer: unsupported format");
++      return NULL;
++   }
++
++   color_space = (handle->height >= 720) ? __DRI_YUV_COLOR_SPACE_ITU_REC709
++                                         : __DRI_YUV_COLOR_SPACE_ITU_REC601;
++
++   dri_image = dri2_from_dma_bufs(
++      dri2_dpy->dri_screen_render_gpu, handle->width, handle->height, fourcc,
++      DRM_FORMAT_MOD_LINEAR, fds, num_planes, strides, offsets, color_space,
++      __DRI_YUV_NARROW_RANGE, __DRI_YUV_CHROMA_SITING_0,
++      __DRI_YUV_CHROMA_SITING_0, 0, &error, NULL);
++
++   if (!dri_image) {
++      dri_image = dri2_from_dma_bufs(
++         dri2_dpy->dri_screen_render_gpu, handle->width, handle->height, fourcc,
++         DRM_FORMAT_MOD_INVALID, fds, num_planes, strides, offsets, color_space,
++         __DRI_YUV_NARROW_RANGE, __DRI_YUV_CHROMA_SITING_0,
++         __DRI_YUV_CHROMA_SITING_0, 0, &error, NULL);
++   }
++
++   if (!dri_image) {
++      _eglLog(_EGL_WARNING,
++              "ohos_create_image_native_buffer failed: fmt=%d fourcc=0x%x %dx%d stride=%d size=%d fd=%d err=%u",
++              handle->format, fourcc, handle->width, handle->height,
++              handle->stride, handle->size, handle->fd, error);
++      _eglError(EGL_BAD_ALLOC, "ohos_create_image_native_buffer");
++      return NULL;
++   }
++
++   return dri2_create_image_from_dri(disp, dri_image);
++}
++
++static _EGLImage *
++ohos_create_image_khr(_EGLDisplay *disp, _EGLContext *ctx, EGLenum target,
++                      EGLClientBuffer buffer, const EGLint *attr_list)
++{
++   switch (target) {
++   case EGL_NATIVE_BUFFER_OHOS:
++      return ohos_create_image_native_buffer(
++         disp, ctx, (OHNativeWindowBuffer *)buffer, attr_list);
++   default:
++      return dri2_create_image_khr(disp, ctx, target, buffer, attr_list);
++   }
++}
++
+ static const struct dri2_egl_display_vtbl dri2_ohos_display_vtbl = {
+    .create_window_surface = ohos_create_window_surface,
+    .create_pbuffer_surface = ohos_create_pbuffer_surface,
+    .destroy_surface = device_destroy_surface,
+-   .create_image = dri2_create_image_khr,
++   .create_image = ohos_create_image_khr,
+    .get_dri_drawable = dri2_surface_get_dri_drawable,
+    .swap_buffers = ohos_swap_buffers,
+ };
+@@ -181,8 +412,8 @@ ohos_drawable_info(struct dri_drawable *draw, int *x, int *y, int *w, int *h,
+    }
+ 
+    *x = *y = 0;
+-   *w = dri2_surf->base.Width;
+-   *h = dri2_surf->base.Height;
++   *w = dri2_surf->base.Width > 0 ? dri2_surf->base.Width : 1;
++   *h = dri2_surf->base.Height > 0 ? dri2_surf->base.Height : 1;
+ }
+ 
+ static const __DRIswrastLoaderExtension swrast_loader_extension = {
+@@ -252,6 +483,7 @@ ohos_add_configs_for_visuals(_EGLDisplay *disp)
+        * visual if it turns out RGBA visual is not available.
+        */
+       {PIXEL_FMT_BGRA_8888, PIPE_FORMAT_BGRA8888_UNORM},
++      {PIXEL_FMT_RGBA_1010102, PIPE_FORMAT_R10G10B10A2_UNORM},
+    };
+ 
+    unsigned int format_count[ARRAY_SIZE(visuals)] = {0};
+diff --git a/src/gallium/drivers/zink/zink_kopper.c b/src/gallium/drivers/zink/zink_kopper.c
+index 71f4815a38d..8f8e290522f 100644
+--- a/src/gallium/drivers/zink/zink_kopper.c
++++ b/src/gallium/drivers/zink/zink_kopper.c
+@@ -348,8 +348,16 @@ kopper_CreateSwapchain(struct zink_screen *screen, struct kopper_displaytarget *
+        */
+       cswap->scci.minImageCount = MIN2(cdt->caps.maxImageCount,
+          MAX2(cdt->caps.minImageCount + 1, SWAP_BUFFER_COUNT));
+-      cswap->scci.imageExtent.width = w;
+-      cswap->scci.imageExtent.height = h;
++      if (cdt->caps.currentExtent.width > 0 &&
++          cdt->caps.currentExtent.width != 0xFFFFFFFF &&
++          cdt->caps.currentExtent.height > 0 &&
++          cdt->caps.currentExtent.height != 0xFFFFFFFF) {
++         cswap->scci.imageExtent.width = cdt->caps.currentExtent.width;
++         cswap->scci.imageExtent.height = cdt->caps.currentExtent.height;
++      } else {
++         cswap->scci.imageExtent.width = w;
++         cswap->scci.imageExtent.height = h;
++      }
+       break;
+    default:
+       unreachable("unknown display platform");
+diff --git a/src/gallium/drivers/zink/zink_screen.c b/src/gallium/drivers/zink/zink_screen.c
+index a3574e76ae6..237bbd59014 100644
+--- a/src/gallium/drivers/zink/zink_screen.c
++++ b/src/gallium/drivers/zink/zink_screen.c
+@@ -94,6 +94,8 @@ bool zink_tracing = false;
+ #ifdef HAVE_LIBDRM
+ #include "drm-uapi/dma-buf.h"
+ #include <xf86drm.h>
++#elif defined(HAVE_OHOS_PLATFORM)
++#include "drm-uapi/drm.h"
+ #endif
+ 
+ static const struct debug_named_value
+@@ -1190,7 +1192,7 @@ zink_init_screen_caps(struct zink_screen *screen)
+       MIN2(screen->info.props.limits.maxVertexOutputComponents / 4 / 2, 16);
+ 
+    caps->dmabuf =
+-#if defined(HAVE_LIBDRM) && (DETECT_OS_LINUX || DETECT_OS_BSD)
++#if (defined(HAVE_LIBDRM) || defined(HAVE_OHOS_PLATFORM)) && (DETECT_OS_LINUX || DETECT_OS_BSD)
+       screen->info.have_KHR_external_memory_fd &&
+       screen->info.have_EXT_external_memory_dma_buf &&
+       screen->info.have_EXT_queue_family_foreign
+diff --git a/src/gallium/frontends/dri/dri_screen.c b/src/gallium/frontends/dri/dri_screen.c
+index 6235fd84ba6..60e2e3f2e64 100644
+--- a/src/gallium/frontends/dri/dri_screen.c
++++ b/src/gallium/frontends/dri/dri_screen.c
+@@ -48,6 +48,8 @@
+ 
+ #ifdef HAVE_LIBDRM
+ #include <xf86drm.h>
++#elif defined(HAVE_OHOS_PLATFORM)
++#include "drm-uapi/drm.h"
+ #endif
+ #define MSAA_VISUAL_MAX_SAMPLES 32
+ 
+@@ -648,7 +650,7 @@ dri_init_screen(struct dri_screen *screen,
+    screen->has_reset_status_query = pscreen->caps.device_reset_status_query;
+ 
+ 
+-#ifdef HAVE_LIBDRM
++#if defined(HAVE_LIBDRM) || defined(HAVE_OHOS_PLATFORM)
+    if (has_multibuffer) {
+       int dmabuf_caps = pscreen->caps.dmabuf;
+       if (dmabuf_caps & DRM_PRIME_CAP_IMPORT)
+diff --git a/src/util/xmlconfig.c b/src/util/xmlconfig.c
+index 8269f022940..2b3c7b05e08 100644
+--- a/src/util/xmlconfig.c
++++ b/src/util/xmlconfig.c
+@@ -1208,7 +1208,11 @@ driParseConfigFiles(driOptionCache *cache, const driOptionCache *info,
+       parseConfigDir(&userData, configdir);
+    else {
+       parseConfigDir(&userData, DATADIR "/drirc.d");
++#ifdef HAVE_OHOS_PLATFORM
++      parseOneConfigFile(&userData, "/system/etc/drirc");
++#else
+       parseOneConfigFile(&userData, SYSCONFDIR "/drirc");
++#endif
+    }
+ 
+    if ((home = getenv("HOME"))) {
