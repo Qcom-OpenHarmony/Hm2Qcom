@@ -19,6 +19,8 @@ KEEP_PRELOAD=0
 SKIP_FETCH=0
 SKIP_UNPACK=0
 FORCE_UNPACK=""
+PRIVATE_PATCHES_DIR="${PRIVATE_PATCHES_DIR:-}"
+NO_PRIVATE_PATCHES=0
 ENABLE_FEATURES=()
 DISABLE_FEATURES=()
 EXTRA_ARGS=()
@@ -41,6 +43,8 @@ Common Options:
   --skip-fetch             Skip download/SHA-256 verification step
   --skip-unpack            Skip firmware unpack step (oh-driver mode)
   --force-unpack           Re-unpack all inputs even if cached (oh-driver mode)
+  --private-patches-dir <D> Path to Hm2Qcom_private_patches (default: ../Hm2Qcom_private_patches)
+  --no-private-patches     Skip private overlays even if Hm2Qcom_private_patches is present
 
 oh-driver Mode Options (e.g. opd2513):
   --baseline-dir <DIR>     OH baseline image dir (alias: --pad3pro-dir)
@@ -69,6 +73,8 @@ while [[ $# -gt 0 ]]; do
         --skip-fetch) SKIP_FETCH=1; shift ;;
         --skip-unpack) SKIP_UNPACK=1; shift ;;
         --force-unpack) FORCE_UNPACK="--force"; shift ;;
+        --private-patches-dir) PRIVATE_PATCHES_DIR="$2"; shift 2 ;;
+        --no-private-patches) NO_PRIVATE_PATCHES=1; shift ;;
         --) shift; EXTRA_ARGS=("$@"); break ;;
         -h|--help) usage; exit 0 ;;
         *) echo "[ERROR] Unknown argument: $1" >&2; usage; exit 1 ;;
@@ -113,6 +119,11 @@ case "$PORT_MODE" in
         PATCH_ARGS=(--root "$ROOT_DIR" --device "$DEVICE_ID" --config "$FIRMWARE_CONFIG" --brand "$BRAND")
         [[ "$STRIP_AI_MODEL" -eq 1 ]] && PATCH_ARGS+=(--strip-ai-model)
         [[ "$KEEP_PRELOAD" -eq 1 ]] && PATCH_ARGS+=(--keep-preload)
+        if [[ "$NO_PRIVATE_PATCHES" -eq 1 ]]; then
+            PATCH_ARGS+=(--no-private-patches)
+        elif [[ -n "$PRIVATE_PATCHES_DIR" ]]; then
+            PATCH_ARGS+=(--private-patches-dir "$PRIVATE_PATCHES_DIR")
+        fi
         for feat in "${ENABLE_FEATURES[@]+"${ENABLE_FEATURES[@]}"}"; do
             PATCH_ARGS+=(--enable-feature "$feat")
         done

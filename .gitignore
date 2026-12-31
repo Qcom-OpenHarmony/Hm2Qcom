@@ -6,6 +6,7 @@ out/
 staging/
 logs/
 tmp/
+private_patches/
 
 *.zip
 *.iso

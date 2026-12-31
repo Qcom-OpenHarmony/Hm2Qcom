@@ -491,7 +491,36 @@ def resolve_src(root: Path, profile: dict, rel: str, *, fallback_root: bool = Tr
     return None
 
 
-def stage_system(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
+def resolve_private_overlay_root(
+    root: Path,
+    profile: dict,
+    private_patches_dir: Path | None,
+) -> Path | None:
+    """Resolve SOC-scoped overlay root inside optional Hm2Qcom_private_patches repo."""
+    if private_patches_dir is None or not private_patches_dir.is_dir():
+        return None
+    soc_str = str(profile.get("soc", "")).lower()
+    soc_candidates: list[str] = []
+    if profile.get("soc_id"):
+        soc_candidates.append(str(profile["soc_id"]).lower())
+    m = re.search(r"(sm\d{4}[a-z0-9_]*)", soc_str)
+    if m:
+        soc_candidates.append(m.group(1))
+    soc_candidates.append("common")
+    for key in soc_candidates:
+        cand = private_patches_dir / "overlays" / key
+        if cand.is_dir():
+            return cand
+    return None
+
+
+def stage_system(
+    root: Path,
+    cfg: dict,
+    profile: dict,
+    brand_mode: str,
+    priv_overlay_root: Path | None = None,
+) -> None:
     print("=== [1/5] Staging & patching system (EROFS workspace) ===")
     features = profile.get("features", {})
     overlays_dir = root / profile.get("overlays_dir", "overlays")
@@ -1025,6 +1054,72 @@ def stage_system(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
             unlink_and_write(oa_cfg, json.dumps(oadata, indent=2, ensure_ascii=False) + "\n")
             print("  [resize] Cleared keyframe_conf in /system/etc/overload_aware_plugin/overload_aware_plugin.json")
 
+    # 10h. Optional private system overlays from Hm2Qcom_private_patches
+    #      (e.g. /system/app/PaeoniaOSDeviceServices/PaeoniaOSDeviceServices.hap + BMS registration).
+    if priv_overlay_root is not None:
+        priv_sys_app = priv_overlay_root / "system/app"
+        if priv_sys_app.is_dir():
+            fs_txt = fs_cfg.read_text(encoding="utf-8")
+            fc_txt = fc_cfg.read_text(encoding="utf-8")
+            for bundle_dir in sorted(p for p in priv_sys_app.iterdir() if p.is_dir()):
+                bname = bundle_dir.name
+                dst_bdir = sys_dir / "app" / bname
+                dst_bdir.mkdir(parents=True, exist_ok=True)
+                bdir_rel = f"/system/app/{bname}"
+                if f"{bdir_rel} " not in fs_txt:
+                    fs_txt += f"{bdir_rel} 0 0 0755\n"
+                if f"{bdir_rel} " not in fc_txt:
+                    fc_txt += f"{re.escape(bdir_rel)} u:object_r:system_file:s0\n"
+                for src_f in sorted(bundle_dir.iterdir()):
+                    if not src_f.is_file():
+                        continue
+                    unlink_and_copy(src_f, dst_bdir / src_f.name, mode=0o644)
+                    f_rel = f"{bdir_rel}/{src_f.name}"
+                    if f"{f_rel} " not in fs_txt:
+                        fs_txt += f"{f_rel} 0 0 0644\n"
+                    if f"{re.escape(f_rel)} " not in fc_txt:
+                        fc_txt += f"{re.escape(f_rel)} u:object_r:system_file:s0\n"
+                    sha = hashlib.sha256(src_f.read_bytes()).hexdigest()[:12]
+                    print(f"  [private-system] {f_rel} ({src_f.stat().st_size} B, sha256={sha})")
+            unlink_and_write(fs_cfg, fs_txt)
+            unlink_and_write(fc_cfg, fc_txt)
+
+        priv_reg = priv_overlay_root / "system/etc/app/paeonia_device_services_registration.json"
+        if priv_reg.is_file():
+            reg = json.loads(priv_reg.read_text(encoding="utf-8"))
+            sys_inst = sys_dir / "etc/app/install_list.json"
+            if sys_inst.is_file() and reg.get("install_list_entries"):
+                idata = json.loads(sys_inst.read_text(encoding="utf-8"))
+                ilist = idata.setdefault("install_list", [])
+                existing_dirs = {item.get("app_dir") for item in ilist if isinstance(item, dict)}
+                added = 0
+                for entry in reg["install_list_entries"]:
+                    if entry.get("app_dir") not in existing_dirs:
+                        ilist.append(entry)
+                        existing_dirs.add(entry.get("app_dir"))
+                        added += 1
+                if added:
+                    unlink_and_write(sys_inst, json.dumps(idata, indent=2, ensure_ascii=False) + "\n")
+                    print(f"  [private-system] Registered {added} app(s) in /system/etc/app/install_list.json")
+
+            cap_path = sys_dir / "variant/tablet/base/etc/app/install_list_capability.json"
+            if cap_path.is_file() and reg.get("capability_entries"):
+                cdata = json.loads(cap_path.read_text(encoding="utf-8"))
+                clist = cdata.setdefault("install_list", [])
+                existing_bundles = {item.get("bundleName") for item in clist if isinstance(item, dict)}
+                added = 0
+                for entry in reg["capability_entries"]:
+                    if entry.get("bundleName") not in existing_bundles:
+                        clist.append(entry)
+                        existing_bundles.add(entry.get("bundleName"))
+                        added += 1
+                if added:
+                    unlink_and_write(cap_path, json.dumps(cdata, indent=2, ensure_ascii=False) + "\n")
+                    print(
+                        f"  [private-system] Registered {added} capability entry(ies) in "
+                        "/system/variant/tablet/base/etc/app/install_list_capability.json"
+                    )
+
     # 11. Rewrite system_fs_options paths to absolute staging paths for haucet erofs repack
     opts_p = dst_ws / "config/system_fs_options"
     if opts_p.is_file():
@@ -1214,7 +1309,13 @@ def stage_preload(root: Path, keep_preload: bool) -> None:
         unlink_and_write(opts_p, txt)
 
 
-def stage_vendor(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
+def stage_vendor(
+    root: Path,
+    cfg: dict,
+    profile: dict,
+    brand_mode: str,
+    priv_overlay_root: Path | None = None,
+) -> None:
     device_id = profile["id"]
     features = profile.get("features", {})
     work_subdir = profile.get("work_subdir", "pad3pro_baseline")
@@ -1653,6 +1754,38 @@ def stage_vendor(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
                 cmds.append(f"set_inode_field etc/selinux/{rel_f} uid 0")
                 cmds.append(f"set_inode_field etc/selinux/{rel_f} gid 0")
 
+    # Optional private vendor overlays from Hm2Qcom_private_patches
+    # (hmos_code_decrypt.ko, code_decrypt_ctl, dijun_ctrl_agent, dijun_pkg_direct_install, init cfgs).
+    if priv_overlay_root is not None:
+        priv_vnd = priv_overlay_root / "vendor"
+        if priv_vnd.is_dir():
+            ko_src = priv_vnd / "lib/modules/hmos_code_decrypt.ko"
+            if ko_src.is_file():
+                cmds.extend(["mkdir lib", "mkdir lib/modules"])
+                add_vendor_file(ko_src, "lib/modules/hmos_code_decrypt.ko", mode="0100644", gid=0)
+                print(
+                    f"  [private-vendor] /vendor/lib/modules/hmos_code_decrypt.ko "
+                    f"({ko_src.stat().st_size} B, sha256={hashlib.sha256(ko_src.read_bytes()).hexdigest()[:12]})"
+                )
+            for bin_name in ("code_decrypt_ctl", "dijun_ctrl_agent", "dijun_pkg_direct_install"):
+                b_src = priv_vnd / "bin" / bin_name
+                if b_src.is_file():
+                    add_vendor_file(b_src, f"bin/{bin_name}", mode="0100755", gid=2000)
+                    print(
+                        f"  [private-vendor] /vendor/bin/{bin_name} "
+                        f"({b_src.stat().st_size} B, sha256={hashlib.sha256(b_src.read_bytes()).hexdigest()[:12]})"
+                    )
+            if (priv_vnd / "bin/dijun_pkg_direct_install").is_file():
+                cmds.extend([
+                    "rm bin/paeonia_pkg_direct_install",
+                    "symlink bin/paeonia_pkg_direct_install dijun_pkg_direct_install",
+                ])
+            priv_init_dir = priv_vnd / "etc/init"
+            if priv_init_dir.is_dir():
+                for cfg_f in sorted(priv_init_dir.glob("*.cfg")):
+                    add_vendor_file(cfg_f, f"etc/init/{cfg_f.name}", mode="0100644", gid=0)
+                    print(f"  [private-vendor] /vendor/etc/init/{cfg_f.name}")
+
     # Install AnCo (DroidTong) /vendor/anco_spec/vendor overlay (Adreno 840 EGL/GLES/Vulkan + QTI SnapAlloc)
     if anco_spec_dir is not None and anco_spec_dir.is_dir():
         cmds.extend(["mkdir anco_spec", "mkdir anco_spec/vendor"])
@@ -1834,9 +1967,24 @@ def main() -> int:
     ap.add_argument("--disable-feature", action="append", default=[], help="Disable optional feature flag (repeatable)")
     ap.add_argument("--strip-ai-model", action="store_true", help="Optionally remove 4.6 GiB Kirin ai_model")
     ap.add_argument("--keep-preload", action="store_true", help="Keep 2.84 GiB preload 3rd-party APPs")
+    ap.add_argument("--private-patches-dir", help="Path to Hm2Qcom_private_patches repo (default: ../Hm2Qcom_private_patches)")
+    ap.add_argument("--no-private-patches", action="store_true", help="Disable optional private overlays")
     args = ap.parse_args()
 
     root = Path(args.root).resolve()
+    priv_dir: Path | None = None
+    if not args.no_private_patches:
+        raw_priv = args.private_patches_dir or os.environ.get("PRIVATE_PATCHES_DIR", "")
+        if raw_priv:
+            cand = Path(raw_priv).resolve()
+            if not cand.is_dir():
+                raise SystemExit(f"[ERROR] --private-patches-dir does not exist: {cand}")
+            priv_dir = cand
+        else:
+            for cand in (root.parent / "Hm2Qcom_private_patches", root / "private_patches"):
+                if cand.is_dir():
+                    priv_dir = cand.resolve()
+                    break
     profile = load_device_profile(
         root,
         device_id=args.device,
@@ -1851,14 +1999,19 @@ def main() -> int:
         )
     cfg = load_merged_config(root, profile, Path(args.config) if args.config else None)
     brand_mode = args.brand or profile.get("default_brand", "huawei")
+    priv_overlay_root = resolve_private_overlay_root(root, profile, priv_dir)
     feat_summary = ", ".join(f"{k}={'on' if v else 'off'}" for k, v in sorted(profile.get("features", {}).items()))
     print(f"=== Target device: {profile['id']} ({profile.get('name')}) | mode={profile['port_mode']} | brand={brand_mode} ===")
     print(f"=== Features: {feat_summary} ===")
+    if priv_overlay_root is not None:
+        print(f"=== Private overlays: {priv_overlay_root} ===")
+    else:
+        print("=== Private overlays: none (public-only build; clone Hm2Qcom_private_patches to enable code_decrypt) ===")
 
-    stage_system(root, cfg, profile, brand_mode)
+    stage_system(root, cfg, profile, brand_mode, priv_overlay_root)
     stage_sys_prod(root, cfg, profile, brand_mode, args.strip_ai_model)
     stage_preload(root, args.keep_preload)
-    stage_vendor(root, cfg, profile, brand_mode)
+    stage_vendor(root, cfg, profile, brand_mode, priv_overlay_root)
     stage_ramdisk(root, profile)
     print("=== All partitions staged & patched cleanly ===")
     return 0
