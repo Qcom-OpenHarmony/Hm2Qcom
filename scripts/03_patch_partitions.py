@@ -73,10 +73,25 @@ COMMON_SYSTEM_BINARY_PATCHES = (
     (
         "lib64/librender_service.z.so",
         "3de4393920c28f72949f0501f4d869c86385142c853202ad42bf1418834ece7a",
-        # VA 0x63c3e8 (FOFF 0x63b3e8) in RSScreen::PhysicalScreenInit:
-        # CMP W8, #10 (DISP_INTF_PANEL) -> CMP W8, #9 (DISP_INTF_MIPI) so Pad 3 Pro's
-        # internal DSI panel is classified as BUILT_IN_TYPE instead of EXTERNAL_TYPE.
-        ((0x63B3E8, "1f290071", "1f250071"),),
+        (
+            # VA 0x63c3e8 (FOFF 0x63b3e8) in RSScreen::PhysicalScreenInit:
+            # CMP W8, #10 (DISP_INTF_PANEL) -> CMP W8, #9 (DISP_INTF_MIPI) so Pad 3 Pro's
+            # internal DSI panel is classified as BUILT_IN_TYPE instead of EXTERNAL_TYPE.
+            (0x63B3E8, "1f290071", "1f250071"),
+            # VA 0x7415dc..0x74160c (FOFF 0x7405dc..0x74060c) in RSRenderComposer::ContextRegisterPostTask:
+            # ContextRegisterPostTask() runs synchronously inside RSRenderComposer's constructor
+            # (via CreateAndInitComposer -> CompThread_0 -> future::wait), BEFORE std::make_shared
+            # initializes enable_shared_from_this::__weak_this_. Capturing weak_from_this() in
+            # lambda $_6 (off_793790) for the normal GrDirectContext permanently stores {0, 0},
+            # so every SkiaImage/SkiaSurface destructor's PostSkImgToTargetThread/PostSkSurfaceToTargetThread
+            # drops the detached raw SkImage*/SkSurface* without calling unref(), leaking all
+            # CompThread_0 client-composed dmabufs (6.65 GB RAM + exhausting smmu_sde_unsec_cb
+            # 4 GB IOVA under DMA_ATTR_DELAYED_UNMAP -> msm_gem_prime_import -22 EINVAL).
+            # Switch normal-context registration from $_6 (weak_from_this) to $_5 (off_793730,
+            # raw `this`, identical to the protected-context registration right above at 0x741518).
+            (0x7405DC, "685640a9550100b4a9420091", "e80313aaf5031faa09000014"),
+            (0x74060C, "29411e91", "29c11c91"),
+        ),
     ),
     (
         "lib64/libuserauthservice.z.so",
@@ -1292,6 +1307,11 @@ def stage_vendor(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
     if adsp_boot_src is not None:
         build_static_aarch64(adsp_boot_src, adsp_boot_bin, werror=True)
 
+    tp_bridge_bin = dst_dir / f"{hw}_tp_bridge"
+    tp_bridge_src = resolve_src(root, profile, f"{hw}_tp_bridge.c", fallback_root=(hw == "pad3pro"))
+    if tp_bridge_src is not None:
+        build_static_aarch64(tp_bridge_src, tp_bridge_bin, werror=True)
+
     # Compile QTI SnapAlloc -> OHOS BufferHandle converter (libgralloc_priv.z.so) for AnCo SurfaceDelegator
     gralloc_priv_so = dst_dir / "libgralloc_priv.z.so"
     gralloc_priv_src = resolve_src(root, profile, "libgralloc_priv.c")
@@ -1351,9 +1371,18 @@ def stage_vendor(root: Path, cfg: dict, profile: dict, brand_mode: str) -> None:
     add_vendor_file(wowlan_bin if wowlan_src else None, f"bin/{hw}_wowlan", mode="0100755", gid=2000)
     add_vendor_file(tablet_sw_bin if tablet_sw_src else None, f"bin/{hw}_tablet_sw", mode="0100755", gid=2000)
     add_vendor_file(adsp_boot_bin if adsp_boot_src else None, f"bin/{hw}_adsp_boot", mode="0100755", gid=2000)
+    add_vendor_file(tp_bridge_bin if tp_bridge_src else None, f"bin/{hw}_tp_bridge", mode="0100755", gid=2000)
     add_vendor_file(resolve_overlay(root, profile, "vendor/bin/hm2qcom_boot_hw.sh"), "bin/hm2qcom_boot_hw.sh", mode="0100755", gid=2000)
     add_vendor_file(resolve_overlay(root, profile, "vendor/bin/hm2qcom_perf_tune.sh"), "bin/hm2qcom_perf_tune.sh", mode="0100755", gid=2000)
     add_vendor_file(prod_para, f"etc/param/product_{hw}.para")
+
+    # Optional device-specific NT36536 low-latency FAE firmware (strictly gated by feature flag;
+    # OPD2513 PID=0x5F9A only — never apply across different NT36536 PIDs!)
+    if features.get("nt36536_tp_tuning", False):
+        tp_fw_ovl = resolve_overlay(root, profile, "vendor/firmware/tp/25926/FW_NT36536_HUAXING_FAE.img")
+        if tp_fw_ovl is not None:
+            cmds.extend(["mkdir firmware/tp", "mkdir firmware/tp/25926"])
+            add_vendor_file(tp_fw_ovl, "firmware/tp/25926/FW_NT36536_HUAXING_FAE.img")
 
     # Battery split config exposing charge_scene.charger_type -> /data/service/el0/battery/charger_type
     bat_cfg_ovl = resolve_overlay(root, profile, "vendor/battery_config.json")

@@ -31,6 +31,7 @@
     "gunyah_vm": true,
     "tablet_sw": true,
     "gravity_rotation_agent": true,
-    "bt_keyboard_type_fix": true
+    "bt_keyboard_type_fix": true,
+    "nt36536_tp_tuning": true
   }
 }

@@ -12,6 +12,7 @@ tmp/
 *.bin
 *.APP
 *.img
+!overlays/vendor/firmware/tp/25926/FW_NT36536_HUAXING_FAE.img
 *.img.xz
 *.raw
 *.lz4

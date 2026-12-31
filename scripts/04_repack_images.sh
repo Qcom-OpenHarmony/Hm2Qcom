@@ -66,12 +66,25 @@ with open(out_path, "wb") as f:
 print(f"  Wrote {out_path} ({len(hdr)+len(rd)+pad} bytes, ramdisk={len(rd)} bytes)")
 PY
 
-echo "=== [5/6] Copying boot.img and assembling super.img (Android LP v10.2) ==="
+echo "=== [5/6] Copying boot.img (ensuring arm64.nopauth) and assembling super.img (Android LP v10.2) ==="
 BOOT_SRC="${WORK}/${WORK_SUBDIR}/boot.img"
 if [ ! -f "$BOOT_SRC" ] && [ -f "/mnt/c/temp/pad3pro_flash/boot.img" ]; then
     cp -f "/mnt/c/temp/pad3pro_flash/boot.img" "$BOOT_SRC"
 fi
 cp -f "$BOOT_SRC" "${OUT_DIR}/boot.img"
+python3 - "${OUT_DIR}/boot.img" << 'PY'
+import struct, sys
+p = sys.argv[1]
+b = bytearray(open(p, "rb").read())
+if len(b) >= 4096 and b[:8] == b"ANDROID!" and struct.unpack_from("<I", b, 40)[0] in (3, 4):
+    cmd = b[44:44+1536].split(b"\x00", 1)[0].decode("ascii", "replace")
+    if "arm64.nopauth" not in cmd.split():
+        new_cmd = (cmd + " arm64.nopauth").strip().encode("ascii")
+        assert len(new_cmd) < 1536, "boot cmdline overflow"
+        b[44:44+1536] = new_cmd + b"\x00" * (1536 - len(new_cmd))
+        open(p, "wb").write(b)
+        print("  [boot] Appended arm64.nopauth to boot.img cmdline (fixes VA_BITS=39 Cangjie PAC crash)")
+PY
 
 SYS_IMG="${STAGING}/imgs/system.img"
 VND_IMG="${STAGING}/vendor/vendor_hm.img"

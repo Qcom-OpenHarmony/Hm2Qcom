@@ -46,7 +46,7 @@ index 8d3b3a5686..05d275be6f 100644
      return AUDIO_SUCCESS;
  }
  
-@@ -1136,14 +1167,10 @@ int32_t AudioRenderGetMmapPosition(struct IAudioRender *handle, uint64_t *frames
+@@ -1136,14 +1167,13 @@ int32_t AudioRenderGetMmapPosition(struct IAudioRender *handle, uint64_t *frames
  
      *frames = render->renderParam.frameRenderMode.frames;
  
@@ -58,10 +58,13 @@ index 8d3b3a5686..05d275be6f 100644
 -
 -    render->renderParam.frameRenderMode.time.tvNSec =
 -        (int64_t)((lastBufFrames * SEC_TO_NSEC) / render->renderParam.frameRenderMode.attrs.sampleRate);
-+    struct timespec ts = {0, 0};
-+    clock_gettime(CLOCK_MONOTONIC, &ts);
-+    render->renderParam.frameRenderMode.time.tvSec = (int64_t)ts.tv_sec;
-+    render->renderParam.frameRenderMode.time.tvNSec = (int64_t)ts.tv_nsec;
++    if (render->renderParam.frameRenderMode.time.tvSec == 0 &&
++        render->renderParam.frameRenderMode.time.tvNSec == 0) {
++        struct timespec ts = {0, 0};
++        clock_gettime(CLOCK_MONOTONIC, &ts);
++        render->renderParam.frameRenderMode.time.tvSec = (int64_t)ts.tv_sec;
++        render->renderParam.frameRenderMode.time.tvNSec = (int64_t)ts.tv_nsec;
++    }
  
      *time = render->renderParam.frameRenderMode.time;
      return AUDIO_SUCCESS;

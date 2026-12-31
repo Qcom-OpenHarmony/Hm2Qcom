@@ -78,3 +78,17 @@ w /proc/sys/net/core/default_qdisc fq
 w /proc/sys/net/ipv4/tcp_congestion_control bbr
 w /proc/sys/net/ipv4/tcp_fastopen 3
 w /proc/sys/net/ipv4/tcp_notsent_lowat 131072
+
+# 8. Novatek NT36536 touchpanel low-latency tuning (OnePlus Pad 3 Pro / OPD2513)
+#    - One-shot load patched PID=0x5F9A FAE firmware (first-frame DOWN, 1200-frame active scan,
+#      moving-avg + IIR coordinate smoothing disabled) into g_fw_buf so screen off/on preserves it.
+#    - Minimize coordinate deadzone (DT index 5 -> raw 10 instead of boot default 0 -> raw 255).
+#    - Bypass portrait-oriented kernel grip prevention (eliminates 70-120ms edge hold delay in landscape).
+if [ -d /proc/touchpanel ]; then
+    if [ -f /vendor/firmware/tp/25926/FW_NT36536_HUAXING_FAE.img ] && [ ! -f /log/.nt36536_fw_loaded ]; then
+        w /proc/touchpanel/tp_fw_update 1
+        touch /log/.nt36536_fw_loaded 2>/dev/null
+    fi
+    w /proc/touchpanel/sensitive_level 5
+    w /proc/touchpanel/kernel_grip_handle "mod para grip_disable_level:0"
+fi
