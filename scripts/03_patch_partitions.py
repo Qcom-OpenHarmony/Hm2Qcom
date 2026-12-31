@@ -27,6 +27,17 @@ COMMON_SYSTEM_BINARY_PATCHES = (
         ((0x4030B8, "60020036", "1f2003d5"),),
     ),
     (
+        "lib64/libhapverify.z.so",
+        "09884505f5263a8eeb9fb82c80c670fa744d6e4e4d9b9427af647fa57a867662",
+        # VA 0x3258c (FOFF 0x3158c) in TrustedRootCa::FindMatchedRoot:
+        # Change `B.NE loc_325b0` (21010054) to unconditional `B loc_325b0` (09000014)
+        # so the built-in OpenHarmony Application Root CA in /system/etc/security/trusted_root_ca.json
+        # is not skipped when devMode == 2 (commercial mode without devices_security_interface_service).
+        # Allows pre-installed OpenHarmony-CA-signed system HAPs (e.g. PaeoniaOSDeviceServices)
+        # to pass BMS PKCS7 verification cleanly.
+        ((0x3158C, "21010054", "09000014"),),
+    ),
+    (
         "lib64/libcode_sign_utils.z.so",
         "122de03cb505c81e225fe5b435b0f44d93a5f2c806c68a54bffcd50b4b2cfade",
         # Bypass kernel fs/code_sign ioctls (0x40806685/0x408066C8) and /dev/code_sign
