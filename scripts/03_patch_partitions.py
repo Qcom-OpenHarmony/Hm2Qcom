@@ -268,6 +268,23 @@ COMMON_SYSTEM_BINARY_PATCHES = (
             (0xDD8, "35000403a9010000", "35000403ac010000"),
         ),
     ),
+    (
+        "lib64/platformsdk/libace_compatible.z.so",
+        "a2e6757571aa1d77a24819135bc8d84f177a107dbb8d2c3796a030db650d3032",
+        # VA 0x14129f0 (FOFF 0x14119f0) in IsDirExist (called only by ResourceAdapterImplV2's
+        # 4 init/ctor paths at 0x1412584, 0x391a14c, 0x391a420, 0x391a884):
+        # Stock appspawn grants apps CAP_DAC_OVERRIDE|CAP_FOWNER (0x0a) and relies on SELinux
+        # Enforcing to deny opendir("/") inside app sandboxes. Under SELinux permissive
+        # (enforcing=0), CAP_DAC_OVERRIDE bypasses "/" mode 0711 so IsDirExist("/") returns
+        # true for Stage-model compressed HAPs whose codePath is "" (packagePath="/", e.g.
+        # CeliaKeyboard and pad_sceneboard). That leaves ResourceAdapterImplV2::packagePathStr_
+        # set to "/", forcing GetRawfile() down the unpacked-dir FindRawFile()/realpath() path
+        # (error 9001005 -> empty source -> blank white IME floating statusBar2 / missing $rawfile
+        # SVG icons) instead of returning "resource://RAWFILE/...".
+        # After closedir@plt, reject realpath == "/" (0x002f) via `ldrh w8, [sp]; cmp w8, #0x2f;
+        # b 0x14129bc` (where `cset w0, ne` returns false for "/" and true for any real subdir).
+        ((0x14119F0, "a00f00f9b318b294a00f40f9efffff17", "b418b294e80340791fbd0071f0ffff17"),),
+    ),
 )
 
 # Feature-gated QXS-W20 system binary patches, enabled per device in devices/<id>/device.json
