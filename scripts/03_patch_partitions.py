@@ -1755,36 +1755,42 @@ def stage_vendor(
                 cmds.append(f"set_inode_field etc/selinux/{rel_f} gid 0")
 
     # Optional private vendor overlays from Hm2Qcom_private_patches
-    # (hmos_code_decrypt.ko, code_decrypt_ctl, dijun_ctrl_agent, dijun_pkg_direct_install, init cfgs).
+    # (generic recursive copy preserving hidden root-only libexec permissions).
     if priv_overlay_root is not None:
         priv_vnd = priv_overlay_root / "vendor"
         if priv_vnd.is_dir():
-            ko_src = priv_vnd / "lib/modules/hmos_code_decrypt.ko"
-            if ko_src.is_file():
-                cmds.extend(["mkdir lib", "mkdir lib/modules"])
-                add_vendor_file(ko_src, "lib/modules/hmos_code_decrypt.ko", mode="0100644", gid=0)
-                print(
-                    f"  [private-vendor] /vendor/lib/modules/hmos_code_decrypt.ko "
-                    f"({ko_src.stat().st_size} B, sha256={hashlib.sha256(ko_src.read_bytes()).hexdigest()[:12]})"
-                )
-            for bin_name in ("code_decrypt_ctl", "dijun_ctrl_agent", "dijun_pkg_direct_install"):
-                b_src = priv_vnd / "bin" / bin_name
-                if b_src.is_file():
-                    add_vendor_file(b_src, f"bin/{bin_name}", mode="0100755", gid=2000)
-                    print(
-                        f"  [private-vendor] /vendor/bin/{bin_name} "
-                        f"({b_src.stat().st_size} B, sha256={hashlib.sha256(b_src.read_bytes()).hexdigest()[:12]})"
-                    )
-            if (priv_vnd / "bin/dijun_pkg_direct_install").is_file():
-                cmds.extend([
-                    "rm bin/paeonia_pkg_direct_install",
-                    "symlink bin/paeonia_pkg_direct_install dijun_pkg_direct_install",
-                ])
-            priv_init_dir = priv_vnd / "etc/init"
-            if priv_init_dir.is_dir():
-                for cfg_f in sorted(priv_init_dir.glob("*.cfg")):
-                    add_vendor_file(cfg_f, f"etc/init/{cfg_f.name}", mode="0100644", gid=0)
-                    print(f"  [private-vendor] /vendor/etc/init/{cfg_f.name}")
+            for dirpath, dirnames, filenames in os.walk(priv_vnd):
+                dirnames.sort()
+                filenames.sort()
+                rel_d = Path(dirpath).relative_to(priv_vnd)
+                rel_d_str = rel_d.as_posix()
+                if rel_d_str != ".":
+                    cmds.append(f"mkdir {rel_d_str}")
+                    # Lock nested libexec/<subdir> directories to 0700 root:root.
+                    if rel_d_str.startswith("libexec/"):
+                        cmds.extend([
+                            f"set_inode_field {rel_d_str} mode 040700",
+                            f"set_inode_field {rel_d_str} uid 0",
+                            f"set_inode_field {rel_d_str} gid 0",
+                        ])
+                    else:
+                        cmds.extend([
+                            f"set_inode_field {rel_d_str} mode 040755",
+                            f"set_inode_field {rel_d_str} uid 0",
+                            f"set_inode_field {rel_d_str} gid 0",
+                        ])
+                for fn in filenames:
+                    src_f = Path(dirpath) / fn
+                    rel_f = (rel_d / fn).as_posix() if rel_d_str != "." else fn
+                    if rel_f.startswith("libexec/"):
+                        f_mode, f_gid = "0100700", 0
+                    elif rel_f.startswith("bin/"):
+                        f_mode, f_gid = "0100755", 2000
+                    else:
+                        f_mode, f_gid = "0100644", 0
+                    add_vendor_file(src_f, rel_f, mode=f_mode, gid=f_gid)
+                    sha = hashlib.sha256(src_f.read_bytes()).hexdigest()[:12]
+                    print(f"  [private-vendor] /vendor/{rel_f} ({src_f.stat().st_size} B, sha256={sha})")
 
     # Install AnCo (DroidTong) /vendor/anco_spec/vendor overlay (Adreno 840 EGL/GLES/Vulkan + QTI SnapAlloc)
     if anco_spec_dir is not None and anco_spec_dir.is_dir():
